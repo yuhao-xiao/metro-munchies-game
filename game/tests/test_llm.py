@@ -36,3 +36,13 @@ def test_system_prompt_never_leaks_the_raw_relationship_number():
         SUP, fair_price=1.0, floor=0.8, qty=10, round_num=0, max_rounds=9, relationship_score=15.0,
     )
     assert "15" not in prompt
+
+
+def test_system_prompt_forbids_promising_terms_other_than_price_and_lead_time():
+    # price and (now) lead time are legitimately negotiable and clamped by
+    # negotiation.py; quantity and quality are not, so the model must be told
+    # not to narrate concessions on those (bonus units, a quality upgrade) that
+    # nothing in the deterministic layer would actually apply.
+    prompt = llm._system_prompt(SUP, fair_price=1.0, floor=0.8, qty=10, round_num=0, max_rounds=9)
+    assert "ONLY things you can actually negotiate" in prompt
+    assert "bonus" in prompt or "extra units" in prompt

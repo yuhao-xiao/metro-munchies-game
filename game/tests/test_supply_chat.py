@@ -216,6 +216,49 @@ def test_a_qty_bump_below_min_order_is_ignored():
     assert scene.deal["ask"] == ask_before
 
 
+# ---- delivery timing negotiated mid-chat actually changes the real delivery ----
+
+def test_rushed_delivery_negotiated_in_chat_changes_the_actual_delivery(monkeypatch):
+    # produce_farm has a non-zero lead_time_days (see content/suppliers.json), so a
+    # rush actually has room to shorten it — unlike a same-day/in-stock supplier.
+    game = FakeGame()
+    run = RunState(day=1)
+    scene = SupplyScene(game, run)
+    scene.prev_input = InputState.poll()
+    scene._open_deal("produce_farm")
+    scene._pick_ingredient(scene._dsupplier()["sells"][0])
+    base_lead = scene._dsupplier()["lead_time_days"]
+    assert base_lead > 0
+    ask_before = scene.deal["ask"]
+
+    monkeypatch.setattr(
+        llm, "supplier_reply",
+        lambda *a, **k: {
+            "reply": "I can rush that for you.",
+            "proposed_price": ask_before,
+            "buyer_offer_price": None,
+            "argument_strength": None,
+            "proposed_lead_time_days": 0,
+        },
+    )
+    scene.deal["input_text"] = "Can you rush this delivery?"
+    scene._send_message()
+
+    assert scene.deal["lead_time_days"] < base_lead
+    assert any("Delivery timing updated" in msg for who, msg in scene.deal["chat"] if who == "system")
+
+    ing = scene.deal["sel_ing"]
+    negotiated_lead = scene.deal["lead_time_days"]
+    scene._accept_ask()
+    delivery = next(d for d in run.pending_deliveries if d.ingredient == ing)
+    assert delivery.days_left == negotiated_lead
+
+
+def test_lead_time_defaults_to_supplier_base_without_any_chat():
+    scene, run = _open_first_ingredient()
+    assert scene.deal["lead_time_days"] == scene._dsupplier()["lead_time_days"]
+
+
 def test_supplier_relationship_changes_the_next_opening_ask():
     scene, run = _open_first_ingredient()
     sid = scene.deal["supplier"]

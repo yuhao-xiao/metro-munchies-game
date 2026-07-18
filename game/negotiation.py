@@ -10,12 +10,34 @@ fair and will concede toward the buyer's offer each round, but never below a
 floor. A firmer (more reliable) supplier holds a higher floor.
 """
 
+import hashlib
+import math
 import re
 
 
 OPEN_MARKUP = 0.10  # opening ask sits this fraction above fair
 MAX_ROUNDS = 9  # a hard cap on patience; players can accept or walk any round before this
 DEFAULT_SUPPLIER_RELATIONSHIP = 50.0
+# odds that a persona willing to beat the buyer's own ask actually gives them
+# that better price, instead of just meeting the ask exactly every time (see
+# clamp_supplier_offer) — some personas get to feel genuinely generous, most don't.
+GENEROUS_ACCEPT_CHANCE = 0.35
+# Extra concession pulled into a "counter" beyond what the raw numbers alone would
+# give, scaled by how compelling the LLM judged the buyer's argument this turn (see
+# argument_concession_bonus/clamp_supplier_offer) — a persuasive case moves the
+# price further than an identical dollar offer with no reasoning behind it.
+ARGUMENT_CONCESSION_BONUS = {
+    None: 0.0,
+    "none": 0.0,
+    "weak": 0.0,
+    "moderate": 0.12,
+    "strong": 0.28,
+}
+# Legal range a supplier can be talked into rushing/delaying delivery, as an offset
+# from their normal lead_time_days (see clamp_lead_time_days) — a negotiation lever
+# distinct from price.
+LEAD_TIME_RUSH_FRACTION = 0.5  # fastest legal offer: half the normal lead time
+LEAD_TIME_DELAY_CAP_DAYS = 2  # slowest legal offer: normal lead time + this many days
 _EPS = 1e-6
 
 _MONEY_RE = re.compile(
@@ -285,6 +307,56 @@ def extract_qty_offer(message: str) -> int | None:
     return max(matches) if matches else None
 
 
+def generosity_roll(
+    supplier: dict, qty: int, round_num: int, buyer_offer: float, proposed_price: float
+) -> float:
+    """Deterministic 0..1 roll for whether a generous persona's better-than-asked
+    price actually reaches the buyer this turn (see clamp_supplier_offer).
+
+    Hashed from the negotiation state rather than real randomness, so replaying
+    the same inputs always gives the same outcome — reproducible and testable,
+    same pattern as sourcing_risk.hidden_quality.
+    """
+    key = f"{supplier.get('name', '')}:{qty}:{round_num}:{buyer_offer:.4f}:{proposed_price:.4f}".encode()
+    return int(hashlib.sha256(key).hexdigest(), 16) % 10_000 / 10_000.0
+
+
+def argument_concession_bonus(argument_strength: str | None) -> float:
+    """Extra fraction of the gap-to-target to concede this counter, based on how
+    compelling the LLM judged the buyer's argument (not just what number they
+    typed) — see ARGUMENT_CONCESSION_BONUS."""
+    return ARGUMENT_CONCESSION_BONUS.get(argument_strength, 0.0)
+
+
+def _pull_toward(ask: float, target: float, floor: float, argument_strength: str | None) -> float:
+    """Pull a counter-ask an extra step toward `target` (never past `floor`),
+    scaled by argument_concession_bonus. A no/weak argument leaves `ask`
+    untouched; a strong one moves it noticeably closer to `target` on top of
+    whatever the raw price math already gave."""
+    bonus = argument_concession_bonus(argument_strength)
+    if bonus <= 0.0:
+        return ask
+    pulled = ask - bonus * (ask - target)
+    return max(floor, pulled)
+
+
+def clamp_lead_time_days(supplier: dict, proposed_lead_time_days: float | None) -> int:
+    """Force an LLM-proposed delivery lead time into a legal range.
+
+    A supplier can be talked into rushing (or, in exchange for a better price,
+    delaying) a delivery, but not conjuring instant shipping or stalling it
+    indefinitely. Legal range is [normal lead time x LEAD_TIME_RUSH_FRACTION,
+    normal lead time + LEAD_TIME_DELAY_CAP_DAYS], floored at 0 days. Returns the
+    supplier's normal lead time unchanged if nothing was proposed.
+    """
+    base = supplier.get("lead_time_days", 0)
+    if proposed_lead_time_days is None:
+        return base
+    fastest = max(0, math.ceil(base * LEAD_TIME_RUSH_FRACTION))
+    slowest = base + LEAD_TIME_DELAY_CAP_DAYS
+    return max(fastest, min(slowest, round(proposed_lead_time_days)))
+
+
 def clamp_supplier_offer(
     supplier: dict,
     base_price: float,
@@ -293,6 +365,7 @@ def clamp_supplier_offer(
     proposed_price: float,
     round_num: int,
     buyer_offer: float | None = None,
+    argument_strength: str | None = None,
 ) -> dict:
     """Force an LLM-proposed price into a legal decision.
 
@@ -301,6 +374,19 @@ def clamp_supplier_offer(
     supplier_counter(): "accept" at the clamped price, "counter" with the
     price pulled back to a legal range, or "walk" if patience (MAX_ROUNDS) is
     spent and the proposal never cleared the floor.
+
+    When the model wants to be more generous than what the buyer actually
+    asked for (`proposed_price` at or below `buyer_offer`), that generosity
+    only sometimes reaches the buyer (see generosity_roll/GENEROUS_ACCEPT_CHANCE)
+    — most of the time the deal still settles at exactly `buyer_offer`, so a
+    persona doesn't look reliably softer than the player's own ask.
+
+    `argument_strength` ("none"/"weak"/"moderate"/"strong", optional) is the
+    LLM's read on how compelling the buyer's case was this turn, independent of
+    whatever number they offered — a well-reasoned pitch (loyalty, a bigger
+    future order, matching a competitor) concedes further on a "counter" than
+    an identical dollar offer with no reasoning behind it. It never overrides a
+    terminal accept/walk decision or lets the price go below floor.
     """
     floor = price_floor(supplier, base_price, qty)
 
@@ -314,9 +400,17 @@ def clamp_supplier_offer(
 
     if buyer_offer is not None and buyer_offer >= floor - _EPS:
         if proposed_price <= buyer_offer + _EPS:
+            if (
+                proposed_price < buyer_offer - _EPS
+                and generosity_roll(supplier, qty, round_num, buyer_offer, proposed_price) < GENEROUS_ACCEPT_CHANCE
+            ):
+                # this persona feels generous this turn and actually beats the buyer's own ask,
+                # rather than just settling for exactly what was asked every single time
+                return {"decision": "accept", "price": round(max(proposed_price, floor), 2)}
             return {"decision": "accept", "price": round(buyer_offer, 2)}
         min_counter = min(prev_ask, round(buyer_offer + 0.01, 4))
         clamped = min(prev_ask, max(min_counter, proposed_price))
+        clamped = _pull_toward(clamped, min_counter, min_counter, argument_strength)
         return {"decision": "counter", "price": round(clamped, 4)}
 
     if proposed_price >= prev_ask - _EPS:
@@ -328,6 +422,7 @@ def clamp_supplier_offer(
         return {"decision": "walk", "price": round(floor, 2)}
 
     clamped = min(prev_ask, max(floor, proposed_price))
+    clamped = _pull_toward(clamped, floor, floor, argument_strength)
     return {"decision": "counter", "price": round(clamped, 4)}
 
 
@@ -354,12 +449,16 @@ def get_supplier_reaction(
     supplier's trust in the buyer — the caller should already have applied it to
     `supplier`'s terms via relationship_adjusted_supplier before calling this, so
     here it only steers the LLM's tone (warmer/curter dialogue), never the price
-    math twice. The LLM only ever supplies a `reply` and a `proposed_price` — this
-    function is what turns that into an authoritative decision, by running the
-    proposal through clamp_supplier_offer() exactly as if it were a haggle offer.
-    The LLM cannot talk its way past the real floor/patience math.
+    math twice. The LLM supplies a `reply`, a `proposed_price`, an optional
+    `argument_strength` rating of the buyer's case, and an optional delivery-speed
+    counter-proposal — this function is what turns those into an authoritative
+    decision, by running the price through clamp_supplier_offer() (which the
+    argument strength can nudge further, but never past floor) and the lead time
+    through clamp_lead_time_days(), exactly as if they were haggle terms. The LLM
+    cannot talk its way past the real floor/patience/lead-time math.
 
-    Returns {"decision": "accept"|"counter"|"walk", "price": ..., "reply": str}.
+    Returns {"decision": "accept"|"counter"|"walk", "price": ..., "reply": str,
+    "lead_time_days": int}.
     """
     import llm
 
@@ -377,14 +476,22 @@ def get_supplier_reaction(
     if buyer_offer is None:
         buyer_offer = extract_unit_offer(player_message)
     resolved = clamp_supplier_offer(
-        supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer
+        supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer,
+        argument_strength=voiced.get("argument_strength"),
     )
+    lead_time_days = clamp_lead_time_days(supplier, voiced.get("proposed_lead_time_days"))
+    # Only swap in a canned line if the model's own words state a number that no
+    # longer matches the resolved price (the bug this guards against: dialogue
+    # referencing a stale figure) — not just because the clamp adjusted the price
+    # at all, which happens on almost every turn and would otherwise discard the
+    # model's actual persona-flavored reply nearly every time a number is legible.
     reply = voiced["reply"]
-    if buyer_offer is not None and abs(voiced["proposed_price"] - resolved["price"]) >= 0.005:
+    stated_price = extract_unit_offer(reply)
+    if stated_price is not None and abs(stated_price - resolved["price"]) >= 0.005:
         if resolved["decision"] == "accept":
             reply = f"Deal. I can do ${resolved['price']:.2f}/unit."
         elif resolved["decision"] == "counter":
             reply = f"I can move, but not that far. I can do ${resolved['price']:.2f}/unit."
         else:
             reply = "That's below what I can take. I have to walk away from this one."
-    return {**resolved, "reply": reply}
+    return {**resolved, "reply": reply, "lead_time_days": lead_time_days}

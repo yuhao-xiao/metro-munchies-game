@@ -1,5 +1,7 @@
 """Headless tests for the pure supplier-haggling math."""
 
+import math
+
 import negotiation as neg
 
 # a hand-built supplier: base multiplier 1.0 so 'fair' == base_price at qty<tier
@@ -7,6 +9,7 @@ SUP = {
     "price_multiplier": 1.0,
     "reliability": 0.9,
     "bulk_discount_tiers": [{"qty": 50, "discount": 0.05}, {"qty": 200, "discount": 0.12}],
+    "lead_time_days": 3,
 }
 BASE = 1.00
 
@@ -187,6 +190,49 @@ def test_clamp_keeps_supplier_counter_above_buyers_offer():
     assert 2.30 < res["price"] <= ask
 
 
+# ---- generosity roll: a model wanting to beat the buyer's own ask only sometimes does ----
+
+def test_generosity_roll_is_deterministic_for_the_same_inputs():
+    a = neg.generosity_roll(SUP, 10, 0, buyer_offer=2.30, proposed_price=2.25)
+    b = neg.generosity_roll(SUP, 10, 0, buyer_offer=2.30, proposed_price=2.25)
+    assert a == b
+    assert 0.0 <= a < 1.0
+
+
+def test_generosity_roll_varies_with_negotiation_state():
+    a = neg.generosity_roll(SUP, 10, 0, buyer_offer=2.30, proposed_price=2.25)
+    b = neg.generosity_roll(SUP, 6, 0, buyer_offer=2.30, proposed_price=2.25)
+    assert a != b
+
+
+def test_clamp_usually_settles_at_exactly_the_buyers_offer_when_the_model_is_generous():
+    # qty=10 lands on the "not generous this time" side of the roll for these inputs
+    # (see test_generosity_roll_is_deterministic_for_the_same_inputs) — the common case.
+    res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=2.53, proposed_price=2.25, round_num=0, buyer_offer=2.30)
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+
+
+def test_clamp_sometimes_passes_along_a_price_better_than_the_buyers_own_ask():
+    # qty=6 lands on the "generous this time" side of the roll for these same inputs —
+    # the model's own better-than-asked price should reach the buyer instead of being
+    # pulled up to match their ask.
+    floor = neg.price_floor(SUP, BASE, 6)
+    res = neg.clamp_supplier_offer(SUP, BASE, 6, prev_ask=2.53, proposed_price=2.25, round_num=0, buyer_offer=2.30)
+    assert res["decision"] == "accept"
+    assert res["price"] == round(max(2.25, floor), 2)
+    assert res["price"] < 2.30
+
+
+def test_generous_accept_never_settles_below_the_floor():
+    floor = neg.price_floor(SUP, BASE, 6)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 6, prev_ask=2.53, proposed_price=floor - 0.5, round_num=0, buyer_offer=floor,
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] >= round(floor, 2)
+
+
 def test_clamp_accepts_a_proposal_that_meets_or_beats_the_standing_ask():
     ask = neg.opening_ask(SUP, BASE, 10)
     res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=ask + 1.0, round_num=0)
@@ -209,6 +255,108 @@ def test_clamp_accepts_at_clamped_price_on_final_round_when_above_floor():
     )
     assert res["decision"] == "accept"
     assert res["price"] == round(floor + 0.05, 2)
+
+
+# ---- argument strength: a compelling case concedes further than a bare number ----
+
+def test_strong_argument_concedes_further_than_no_argument_with_buyer_offer():
+    ask = 2.53
+    floor = neg.price_floor(SUP, BASE, 10)
+    no_arg = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=ask, proposed_price=2.35, round_num=0, buyer_offer=2.20,
+    )
+    strong_arg = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=ask, proposed_price=2.35, round_num=0, buyer_offer=2.20,
+        argument_strength="strong",
+    )
+    assert no_arg["decision"] == strong_arg["decision"] == "counter"
+    assert strong_arg["price"] < no_arg["price"]
+    assert strong_arg["price"] >= floor
+
+
+def test_weak_argument_does_not_change_the_counter():
+    ask = 2.53
+    no_arg = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=ask, proposed_price=2.35, round_num=0, buyer_offer=2.20,
+    )
+    weak_arg = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=ask, proposed_price=2.35, round_num=0, buyer_offer=2.20,
+        argument_strength="weak",
+    )
+    assert weak_arg["price"] == no_arg["price"]
+
+
+def test_strong_argument_concedes_further_with_no_buyer_offer_detected():
+    ask = neg.opening_ask(SUP, BASE, 10)
+    floor = neg.price_floor(SUP, BASE, 10)
+    no_arg = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=ask - 0.02, round_num=0)
+    strong_arg = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=ask, proposed_price=ask - 0.02, round_num=0, argument_strength="strong",
+    )
+    assert strong_arg["price"] < no_arg["price"]
+    assert strong_arg["price"] >= round(floor, 4)
+
+
+def test_argument_bonus_never_pulls_a_counter_below_floor():
+    ask = neg.opening_ask(SUP, BASE, 10)
+    floor = neg.price_floor(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=ask, proposed_price=floor + 0.001, round_num=0, argument_strength="strong",
+    )
+    assert res["price"] >= round(floor, 2) - 0.01
+
+
+def test_argument_bonus_does_not_affect_terminal_accept_or_walk_decisions():
+    # a strong argument still can't buy a legal accept the numbers alone wouldn't give
+    ask = neg.opening_ask(SUP, BASE, 10)
+    floor = neg.price_floor(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=floor + 0.5, proposed_price=floor - 0.2,
+        round_num=neg.MAX_ROUNDS - 1, argument_strength="strong",
+    )
+    assert res["decision"] == "walk"
+
+
+# ---- delivery-timing lever: a distinct, legally-bounded negotiation term ----
+
+def test_clamp_lead_time_returns_base_when_nothing_proposed():
+    assert neg.clamp_lead_time_days(SUP, None) == SUP["lead_time_days"]
+
+
+def test_clamp_lead_time_rejects_an_unrealistically_fast_rush():
+    # SUP's base lead time is 3 days; half of that (rounded up) is the fastest legal offer
+    result = neg.clamp_lead_time_days(SUP, 0)
+    assert result == math.ceil(SUP["lead_time_days"] * neg.LEAD_TIME_RUSH_FRACTION)
+
+
+def test_clamp_lead_time_rejects_an_excessive_delay():
+    slowest = SUP["lead_time_days"] + neg.LEAD_TIME_DELAY_CAP_DAYS
+    assert neg.clamp_lead_time_days(SUP, slowest + 10) == slowest
+
+
+def test_clamp_lead_time_passes_through_a_legal_rush():
+    legal = SUP["lead_time_days"] - 1
+    assert neg.clamp_lead_time_days(SUP, legal) == legal
+
+
+def test_get_supplier_reaction_includes_clamped_lead_time(monkeypatch):
+    import llm
+
+    monkeypatch.setattr(
+        llm, "supplier_reply",
+        lambda *a, **k: {
+            "reply": "sure, I can rush that",
+            "proposed_price": neg.opening_ask(SUP, BASE, 10),
+            "buyer_offer_price": None,
+            "argument_strength": None,
+            "proposed_lead_time_days": 0,
+        },
+    )
+    res = neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=neg.opening_ask(SUP, BASE, 10), round_num=0,
+        message_history=[], player_message="can you rush this?",
+    )
+    assert res["lead_time_days"] == math.ceil(SUP["lead_time_days"] * neg.LEAD_TIME_RUSH_FRACTION)
 
 
 def test_supplier_reaction_clamps_the_llm_proposed_price(monkeypatch):
@@ -255,6 +403,25 @@ def test_supplier_reaction_corrects_downward_llm_counter(monkeypatch):
     assert res["decision"] == "accept"
     assert res["price"] == 2.30
     assert "$2.30" in res["reply"]
+
+
+def test_supplier_reaction_keeps_the_models_own_words_when_it_never_stated_a_number(monkeypatch):
+    # the resolved price can differ from proposed_price on almost every turn once a
+    # buyer_offer is legible — that alone shouldn't nuke the model's actual reply.
+    # Only a reply that itself states a now-wrong figure should get replaced.
+    import llm
+
+    monkeypatch.setattr(
+        llm,
+        "supplier_reply",
+        lambda *a, **k: {"reply": "You've got a deal, glad we could work it out.", "proposed_price": 2.25},
+    )
+    res = neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=2.53, round_num=0, message_history=[], player_message="how about $2.30",
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+    assert res["reply"] == "You've got a deal, glad we could work it out."
 
 
 # ---- supplier relationship (trust) memory across days ----
