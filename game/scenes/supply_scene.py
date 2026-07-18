@@ -302,6 +302,7 @@ class SupplyScene(GameScene):
             "msg": "Pick an ingredient to haggle.",
             "history": [], "chat": [], "input_text": "", "sending": False,
             "hidden_quality": None, "hint": None, "opening_ask": 0.0,
+            "lead_time_days": 0,
             "relationship_recorded": False,
             # per-ingredient record of a walk-away earlier THIS store visit (see
             # _reengagement_line/_reengagement_note) — cleared per-ingredient on
@@ -367,6 +368,7 @@ class SupplyScene(GameScene):
         d["round"] = 0
         d["ask"] = neg.opening_ask(self._deal_terms_supplier(), self._dbase(), d["qty"])
         d["opening_ask"] = d["ask"]
+        d["lead_time_days"] = self._dsupplier()["lead_time_days"]
         d["history"] = []
         d["chat"] = [("them", f"They're asking ${d['ask']:.2f}/unit for the {content.ingredients()[d['sel_ing']]['name']}.")]
         prior = d.get("visit_history", {}).get(d["sel_ing"])
@@ -428,6 +430,11 @@ class SupplyScene(GameScene):
         d["history"].append({"role": "user", "content": msg})
         d["history"].append({"role": "assistant", "content": res["reply"]})
         d["chat"].append(("them", res["reply"]))
+        new_lead = res.get("lead_time_days")
+        if new_lead is not None and new_lead != d["lead_time_days"]:
+            d["lead_time_days"] = new_lead
+            eta = "in stock now" if new_lead <= 0 else f"{new_lead}d"
+            d["chat"].append(("system", f"Delivery timing updated — now arrives {eta}."))
         if res["decision"] == "accept":
             self._buy(res["price"], event="haggle_deal")
         elif res["decision"] == "counter":
@@ -458,7 +465,10 @@ class SupplyScene(GameScene):
         # That's the payoff for skipping the probe when `hint` warned something was off.
         shelf = content.ingredients()[ing]["shelf_life_days"]
         shelf = max(1, round(shelf * sr.quality_shelf_multiplier(d["hidden_quality"])))
-        lead = sup["lead_time_days"]
+        # A faster (or slower) lead time can be talked into during the chat — see
+        # negotiation.clamp_lead_time_days — so honor whatever was last negotiated
+        # rather than always falling back to the supplier's listed default.
+        lead = d.get("lead_time_days", sup["lead_time_days"])
         if lead <= 0:
             sl.add_stock(self.run.inventory, ing, d["qty"], shelf)
             arrive = "in stock now"
@@ -729,7 +739,8 @@ class SupplyScene(GameScene):
         ui.button(surface, a, btns["qty-"], "-", mp)
         ui.text(surface, a, str(d["qty"]), (b.x + 260, b.y + 106), size=16, color=ui.WHITE, center=True)
         ui.button(surface, a, btns["qty+"], "+", mp)
-        status = f"Ask ${d['ask']:.2f}/u   round {d['round'] + 1}/{neg.MAX_ROUNDS}"
+        eta = "now" if d["lead_time_days"] <= 0 else f"{d['lead_time_days']}d"
+        status = f"Ask ${d['ask']:.2f}/u   round {d['round'] + 1}/{neg.MAX_ROUNDS}   ETA {eta}"
         status = ui.clipped_text(status, a.font(14), b.right - (b.x + 380) - 20)
         ui.text(surface, a, status, (b.x + 380, b.y + 96), size=14, color=ui.WARN)
 
