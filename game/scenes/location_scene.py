@@ -262,6 +262,9 @@ class LocationScene(GameScene):
             return
         self.run.cash -= cost
         self.run.park_pos = self.spot
+        # Event timing is intentionally committed only after the shift window is
+        # final, so dragging the schedule never reruns the expensive city field.
+        traffic.schedule_shift_events(self.run)
         from scenes.supply_scene import SupplyScene
         self.game.scenes.replace(SupplyScene(self.game, self.run))
 
@@ -292,7 +295,8 @@ class LocationScene(GameScene):
         pygame.draw.rect(surface, ui.DIM, MAP_VP, width=1)
 
         ui.text(surface, a, "NEW YORK CITY", (150, 22), size=26, color=ui.ACCENT)
-        ui.text(surface, a, f"Day {self.run.day}", (14, 26), size=18)
+        ui.text(surface, a, f"Day {self.run.day} · {traffic.weekday_name(self.run.day)}",
+                (14, 26), size=18)
         ui.button(surface, a, self._traffic_button(),
                   "Traffic ON [T]" if self.traffic_on else "Traffic [T]", mp, size=14)
         self._draw_zoom(surface, mp)
@@ -322,7 +326,7 @@ class LocationScene(GameScene):
             pygame.draw.circle(layer, (*h["tint"], 120 if hid == here else 60), (r, r), r, 2)
             surface.blit(layer, (int(cx) - r, int(cy) - r))
             ui.text(surface, a, h["name"], (int(cx), int(cy) - 6), size=12,
-                    color=ui.WHITE if hid == here else ui.DIM, center=True)
+                    color=ui.WHITE, center=True)
 
     def _draw_truck(self, surface):
         a = self.game.assets

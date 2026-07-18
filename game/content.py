@@ -61,6 +61,11 @@ def traffic_profiles() -> dict:
     return _load("traffic_profiles")
 
 
+def traffic_events() -> dict:
+    """Templates used to build deterministic, time-bounded city events."""
+    return _load("traffic_events")
+
+
 def neighborhoods() -> dict:
     """Districts the truck can park in: rent, crowd character, blurb."""
     return _load("neighborhoods")

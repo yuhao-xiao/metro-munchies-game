@@ -16,7 +16,9 @@ def _exists(rel: str) -> bool:
 def test_all_content_files_load():
     assert content.trucks() and content.recipes() and content.ingredients()
     assert content.customers() and content.suppliers() and content.neighborhoods()
-    for n in (1, 2, 3):
+    assert content.traffic_events()["templates"]
+    assert content.num_days() == 7
+    for n in range(1, content.num_days() + 1):
         assert content.day(n)["day"] == n
 
 
@@ -67,7 +69,7 @@ def test_neighborhoods_are_well_formed():
 
 def test_levels_reference_real_trucks_suppliers_and_service_tuning():
     trucks, suppliers = content.trucks(), content.suppliers()
-    for n in (1, 2, 3):
+    for n in range(1, content.num_days() + 1):
         d = content.day(n)
         assert d["truck"] in trucks
         assert _exists(d["location_tile"])
@@ -123,6 +125,11 @@ def test_traffic_nodes_in_bounds_and_typed():
 def test_weekly_traffic_profiles_are_complete():
     raw = content.traffic_profiles()
     assert set(raw["day_groups"]) == {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+    assert set(raw["weekday_adjustments"]) == set(raw["day_groups"])
+    expected_adjustments = {"transit", *raw["activity_profiles"]}
+    for adjustments in raw["weekday_adjustments"].values():
+        assert set(adjustments) == expected_adjustments
+        assert all(v > 0 for v in adjustments.values())
     for curve in raw["transit"].values():
         assert len(curve) == 24 and all(v >= 0 for v in curve)
     for profile in raw["activity_profiles"].values():
@@ -145,6 +152,35 @@ def test_traffic_edges_follow_streets_not_straight_chords():
     edges = content.traffic_map()["edges"]
     with_via = sum(1 for e in edges if e.get("via"))
     assert with_via / len(edges) > 0.6, f"only {with_via}/{len(edges)} street-routed"
+
+
+def test_traffic_event_templates_reference_real_targets():
+    nodes = content.traffic_map()["nodes"]
+    valid_days = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+    for tid, template in content.traffic_events()["templates"].items():
+        assert template["type"] in {"zone_surge", "station_disruption"}
+        assert set(template["weekdays"]) <= valid_days
+        assert template["duration_min"][0] <= template["duration_min"][1]
+        assert all(0 <= lo <= hi < 1440 for lo, hi in template["time_windows"])
+        for node in template.get("targets", []):
+            assert node in nodes, f"{tid} references unknown target {node}"
+
+
+def test_brooklyn_graph_covers_major_visible_corridors():
+    """Regression guard for the Brooklyn infill, not a claim of GIS precision."""
+    import traffic
+    traffic.reset_caches()
+    graph = traffic.load_graph()
+    required = {
+        "x_bk_williamsburg", "x_bk_dumbo", "x_bk_flatbush_n",
+        "x_bk_bedford", "x_bk_prospect_w", "x_bk_prospect_s",
+        "x_bk_prospect_e", "x_bk_redhook", "z_arena_bk", "z_prospect_park",
+    }
+    assert required <= set(graph.node_ids)
+    # These map points sit on the visible Prospect Park and Red Hook corridors.
+    for point in ((863, 693), (915, 725), (979, 693), (650, 720)):
+        _, edge, distance = traffic.snap_to_street(graph, point)
+        assert edge is not None and distance <= 8
 
 
 def test_boroughs_are_connected_by_bridges():

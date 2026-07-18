@@ -21,6 +21,13 @@ class Sprite:
 
 
 @dataclass
+class Facing:
+    """Horizontal sprite direction; Pixel People source art faces right."""
+
+    left: bool = False
+
+
+@dataclass
 class Health:
     current: int
     max: int

@@ -48,8 +48,39 @@ _TOOL = {
                         "comparison rather than offering it themselves)."
                     ),
                 },
+                "argument_strength": {
+                    "type": "string",
+                    "enum": ["none", "weak", "moderate", "strong"],
+                    "description": (
+                        "How compelling the buyer's CASE was this message, separate from "
+                        "whatever number they offered — rate the reasoning, not the price. "
+                        "'none'/'weak': no reasoning, a flat lowball, or just repeating an "
+                        "earlier ask. 'moderate': a believable but modest reason (a bit of "
+                        "loyalty, a plausible budget complaint). 'strong': a concrete, "
+                        "specific reason a real supplier would actually weigh — a bigger "
+                        "future order, proven repeat business, matching a real competitor's "
+                        "price, taking on real risk for them. This rating is what lets a "
+                        "well-argued pitch concede further than an identical dollar offer "
+                        "with no case behind it, so rate it honestly rather than defaulting "
+                        "to 'weak'."
+                    ),
+                },
+                "proposed_lead_time_days": {
+                    "type": ["integer", "null"],
+                    "description": (
+                        "Only set this if the buyer explicitly asked to trade on DELIVERY "
+                        "TIMING this message (e.g. 'can you rush it', 'I can wait longer if "
+                        "it gets me a better price'). The number of days until delivery "
+                        "you're now proposing, on the real scale given below. Null if "
+                        "delivery timing wasn't part of this message at all — don't "
+                        "volunteer a change to it unprompted."
+                    ),
+                },
             },
-            "required": ["reply", "proposed_price", "buyer_offer_price"],
+            "required": [
+                "reply", "proposed_price", "buyer_offer_price",
+                "argument_strength", "proposed_lead_time_days",
+            ],
         },
     },
 }
@@ -153,7 +184,21 @@ def _system_prompt(
         f"offered enough, propose your floor and let the reply make clear you're done "
         f"negotiating. Be realistic but not hostile: firm, brief, and willing to make "
         f"a modest concession for a believable buyer. Do not state the fair price, "
-        f"floor, or round count to the buyer directly."
+        f"floor, or round count to the buyer directly. Price and delivery timing are "
+        f"the ONLY things you can actually negotiate. Never promise anything else as "
+        f"part of the deal (bonus/extra units, a quality or freshness upgrade, future "
+        f"discounts, etc.), even if the buyer asks for it or you'd be tempted to "
+        f"sweeten the deal in character — deflect those in character and keep the "
+        f"conversation on price and timing.\n\n"
+        f"Your normal lead time for this order is {supplier.get('lead_time_days', 0)} "
+        f"day(s). If, and only if, the buyer explicitly asks to trade on delivery speed "
+        f"this message (asks you to rush it, or offers to wait longer for a better "
+        f"price), you may counter-propose a new lead time via proposed_lead_time_days, "
+        f"roughly between half your normal lead time (fastest you'll ever rush to) and "
+        f"your normal lead time plus a couple of days (slowest you'd ever agree to wait, "
+        f"and only if it's worth a better price to you). Never volunteer a change to "
+        f"delivery timing unprompted, and leave proposed_lead_time_days null on every "
+        f"turn where timing wasn't part of what the buyer just said."
     ) + _quality_prompt_lines(hidden_quality) + _relationship_prompt_lines(relationship_score)
 
 
@@ -179,9 +224,11 @@ def supplier_reply(
     it only steers tone here (warmer/curter dialogue); the actual price terms
     are already adjusted separately, before this call, by
     negotiation.relationship_adjusted_supplier. Returns
-    {"reply": str, "proposed_price": float, "buyer_offer_price": float | None} —
-    the caller is responsible for clamping proposed_price to a legal decision
-    before resolving anything.
+    {"reply": str, "proposed_price": float, "buyer_offer_price": float | None,
+    "argument_strength": str | None, "proposed_lead_time_days": float | None} —
+    the caller is responsible for clamping proposed_price/proposed_lead_time_days
+    to a legal decision (via negotiation.clamp_supplier_offer /
+    clamp_lead_time_days) before resolving anything.
     """
     client = _get_client()
     messages = [
@@ -203,10 +250,15 @@ def supplier_reply(
     )
     args = json.loads(resp.choices[0].message.tool_calls[0].function.arguments)
     buyer_offer_price = args.get("buyer_offer_price")
+    proposed_lead_time_days = args.get("proposed_lead_time_days")
     return {
         "reply": args["reply"],
         "proposed_price": float(args["proposed_price"]),
         "buyer_offer_price": float(buyer_offer_price) if buyer_offer_price is not None else None,
+        "argument_strength": args.get("argument_strength"),
+        "proposed_lead_time_days": (
+            float(proposed_lead_time_days) if proposed_lead_time_days is not None else None
+        ),
     }
 
 

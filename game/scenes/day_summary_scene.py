@@ -100,7 +100,8 @@ class DaySummaryScene(GameScene):
         mp = pygame.mouse.get_pos()
         cx = config.SCREEN_W // 2
         surface.fill((18, 22, 20))
-        ui.text(surface, a, f"DAY {self.run.day} — CLOSED", (cx, 70), size=32, color=ui.ACCENT, center=True)
+        ui.text(surface, a, f"DAY {self.run.day} · {traffic.weekday_name(self.run.day)} — CLOSED",
+                (cx, 70), size=32, color=ui.ACCENT, center=True)
         verdict = "GOAL MET" if self.hit_goal else "MISSED GOAL"
         ui.text(surface, a, verdict, (cx, 116), size=22,
                 color=ui.GOOD if self.hit_goal else ui.BAD, center=True)

@@ -18,9 +18,12 @@ the same `(day, minute-of-day)` clock.
 `content/traffic_map.json` is the walkable graph. Transit stops and gates are
 origins, land-use zones are attractions, and edges follow the displayed street
 geometry. `content/traffic_profiles.json` holds hourly curves for ordinary
-weekdays, Friday, Saturday, and Sunday, with an explicit mapping for every day
-of the week. `content/neighborhoods.json` assigns each district an activity
-profile and a modest scale factor.
+weekdays, Friday, Saturday, and Sunday, plus explicit per-weekday adjustments
+for every activity profile and transit. Monday is softer, Tuesday/Wednesday
+favor office travel, Thursday builds mixed-commercial/night activity, Friday
+leans into evening trade, Saturday favors leisure/nightlife, and Sunday favors
+residential and park trips. `content/neighborhoods.json` assigns each district
+an activity profile and a modest scale factor.
 
 `game/traffic.py` executes an agent model in cohorts:
 
@@ -35,8 +38,43 @@ profile and a modest scale factor.
    and nightlife that are not simple commutes.
 
 The random seed fixes routes and daily variation, so the same run is
-reproducible and traffic patterns can be learned. Weather and rare closures or
-parades change volume without destroying the stable street hierarchy.
+reproducible and traffic patterns can be learned. Weather and timed city events
+change volume without destroying the stable street hierarchy. Brooklyn uses a
+denser authored lattice following the displayed bridge landings, Atlantic and
+Flatbush spines, Prospect Park ring, north-Brooklyn corridors, and Red Hook
+streets; the raster map art remains the source of truth for graph geometry.
+
+## Timed city events
+
+`content/traffic_events.json` defines event templates, weekday eligibility,
+locations, duration ranges, spatial radius, strength, marker style, and
+player-facing copy. The schedule is resolved when parking is committed, after
+the work window is final. A separate seeded event RNG places one event in every
+consecutive four-hour piece of the selected shift, then fills the campaign day
+to three–five event starts. This guarantees useful mid-shift decisions without
+making slider dragging regenerate the city.
+
+Resolved events use absolute campaign-minute start/end values, so a Friday
+night event can remain active after midnight on Saturday. Venue events have
+arrival and departure waves; markets, festivals, and nightlife use sustained
+local attraction; transit disruptions temporarily suppress one source and
+divert part of its riders to the nearest open station. Effects use spatial
+falloff and apply only during active 15-minute buckets. Routes remain cached
+and stable—the events alter cohort volumes and destinations, not the street
+hierarchy.
+
+During service, the HUD announces newly active events beside the street-map
+control and keeps a badge visible until their duration expires. The live map
+shows active areas and can scrub backward without pausing service; future time
+remains capped at “now.” The end-of-day report lists all events and draws their
+duration bands for historical review. District names stay white over the gray
+map for legibility.
+
+The report's ranked district list is scrollable and selectable. Choosing a
+district—on the map or in the list—updates its 24-hour chart, seven-day trend,
+day total, comparison with its recent average, and peak time. This exposes the
+same simulated data used by customer generation rather than a separate summary
+estimate.
 
 ## Neighborhood behavior
 
@@ -61,8 +99,15 @@ ten hours. Ten game hours take 180 real seconds; shorter shifts are
 proportional (`duration / 600 * 180`). The HUD clock, live map, closing time,
 spot demand, rivals, and customer schedule all derive from this mapping.
 
-The expensive citywide cohort field is generated deterministically once per
-day, then sampled and interpolated at the live shift clock. While the street map
+At closing time, new walk-ups stop and the clock changes to a six-second
+real-time closing countdown for customers already in the queue. The shift ends
+as soon as the queue clears; any customers still waiting when the countdown
+expires are recorded as lost sales. This keeps the displayed clock honest while
+preventing a late arrival from stalling the day transition.
+
+The expensive citywide cohort field is generated deterministically after the
+shift and event schedule are committed, then sampled and interpolated at the
+live shift clock. While the street map
 is open, that clock, moving pedestrian dots, customer patience, cooking, and
 the rest of service gameplay continue to advance; the map is a live view, not a
 pause screen or a frozen snapshot.
@@ -107,8 +152,9 @@ mistaken for food-truck customers.
 Public pedestrian data are sparse overnight, observed in different years, and
 often cover only selected corridors or peak hours. Taxi trips are mobility
 proxies, not pedestrians. Weather is categorical, the graph is deliberately
-simplified, holidays and seasons are not independently calibrated, and the
-simulation does not ingest live conditions. The tests therefore verify
+simplified, holidays and seasons are not independently calibrated, event
+schedules are intentionally tailored to the selected shift for gameplay pacing,
+and the simulation does not ingest live conditions. The tests therefore verify
 directional claims (office weekday peaks, weekend parks, Friday/Saturday
 nightlife, rain effects, and nonzero overnight movement), determinism, and
 clock synchronization—not false numeric precision.

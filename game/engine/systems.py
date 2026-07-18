@@ -14,6 +14,7 @@ from engine import config
 from engine.components import (
     Collider,
     Customer,
+    Facing,
     Gravity,
     Grounded,
     MoveTarget,
@@ -77,6 +78,14 @@ def topdown_input_system(entities: list, input_state: InputState) -> None:
             dy *= inv
         v.dx = dx * tc.move_speed
         v.dy = dy * tc.move_speed
+
+
+def facing_system(entities: list) -> None:
+    """Record each character's latest horizontal movement direction."""
+    for e in entities:
+        facing, velocity = e.get(Facing), e.get(Velocity)
+        if facing and velocity and velocity.dx:
+            facing.left = velocity.dx < 0
 
 
 def move_target_system(entities: list, dt: float) -> None:

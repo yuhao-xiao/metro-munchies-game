@@ -43,6 +43,7 @@ class MapViewScene(GameScene):
                                    max_bucket=max_bucket)
         self.view.scrubber.playing = False
         self.view.scrubber.bucket_f = float(max(0, min(traffic.NUM_BUCKETS - 1, bucket)))
+        self.follow_live = live_service is not None
         self.t = 0.0
         self._drag = None
         # The key that opened this view is usually still held on the first frame.
@@ -64,6 +65,9 @@ class MapViewScene(GameScene):
     def _track_rect(self):
         return pygame.Rect(52, 566, config.SCREEN_W - 180, 8)
 
+    def _now_rect(self):
+        return pygame.Rect(config.SCREEN_W - 100, 556, 86, 26)
+
     def _has_data(self):
         return self.data.day_traffic(self.day) is not None
 
@@ -81,9 +85,11 @@ class MapViewScene(GameScene):
             return
         if not self.live_service and ui.just_pressed(prev, cur, pygame.K_SPACE):
             self.view.scrubber.toggle()
-        if not self.live_service and ui.just_pressed(prev, cur, pygame.K_LEFT):
+        if ui.just_pressed(prev, cur, pygame.K_LEFT):
+            self.follow_live = False
             self.view.scrubber.nudge(-1)
-        if not self.live_service and ui.just_pressed(prev, cur, pygame.K_RIGHT):
+        if ui.just_pressed(prev, cur, pygame.K_RIGHT):
+            self.follow_live = False
             self.view.scrubber.nudge(1)
         if cur.wheel and pygame.Rect(VP).collidepoint(cur.mouse_pos):
             self.cam.zoom_by(1.15 ** cur.wheel, cur.mouse_pos)
@@ -94,11 +100,14 @@ class MapViewScene(GameScene):
             if self._close_rect().collidepoint(cur.mouse_pos):
                 self.game.scenes.pop()
                 return
+            if self.live_service and self._now_rect().collidepoint(cur.mouse_pos):
+                self.follow_live = True
+                return
             if not self.live_service and self._play_rect().collidepoint(cur.mouse_pos):
                 self.view.scrubber.toggle()
-            elif not self.live_service and \
-                    self._track_rect().inflate(14, 16).collidepoint(cur.mouse_pos):
+            elif self._track_rect().inflate(14, 16).collidepoint(cur.mouse_pos):
                 self._drag = "track"
+                self.follow_live = False
                 self._seek(cur.mouse_pos[0])
             elif pygame.Rect(VP).collidepoint(cur.mouse_pos):
                 self._drag = {"last": cur.mouse_pos}
@@ -114,6 +123,8 @@ class MapViewScene(GameScene):
 
     def _seek(self, mx):
         tr = self._track_rect()
+        self.follow_live = False
+        self.view.scrubber.playing = False
         self.view.scrubber.seek_frac((mx - tr.x) / tr.w)
 
     def update(self, dt):
@@ -126,10 +137,21 @@ class MapViewScene(GameScene):
                 self.run.day, self.run.work_start_min,
                 self.run.work_duration_min, self.live_service.elapsed,
             )
-            if clock_day != self.day:
-                self.day = clock_day
-            if self._has_data():
-                self.view.follow(self.day, clock_min / traffic.BUCKET_MIN, dt)
+            now_bucket = clock_min / traffic.BUCKET_MIN
+            if self.follow_live:
+                if clock_day != self.day:
+                    self.day = clock_day
+                if self._has_data():
+                    self.view.follow(self.day, now_bucket, dt)
+            elif self._has_data():
+                # A reviewed past moment stays put while the real service clock
+                # advances. Future access remains capped at the moving "now".
+                self.view.scrubber.max_f = (
+                    now_bucket if self.day == clock_day
+                    else float(traffic.NUM_BUCKETS - 1) if self.day < clock_day
+                    else 0.0
+                )
+                self.view.update(dt)
         elif self._has_data():
             self.view.update(dt)
 
@@ -147,10 +169,14 @@ class MapViewScene(GameScene):
                              color=tv.STREET_DIM)
         if self._has_data():
             self.view.draw(surface, self.cam.transform())
+            day_traffic = self.data.day_traffic(self.day)
+            shown_min = int(self.view.scrubber.bucket_f * traffic.BUCKET_MIN)
+            tv.draw_event_markers(surface, a, day_traffic.events,
+                                  self.cam.transform(), self.day, shown_min, self.t)
         for hid, h in self.hoods.items():
             cx, cy = self.cam.world_to_screen(*h["center"])
             ui.text(surface, a, h["name"], (int(cx), int(cy)), size=12,
-                    color=ui.DIM, center=True)
+                    color=ui.WHITE, center=True)
         if self.run.park_pos:
             tv.draw_spot_pin(surface, a, hoods.describe(self.run.park_pos),
                              self.cam.world_to_screen(*self.run.park_pos),
@@ -159,14 +185,17 @@ class MapViewScene(GameScene):
         surface.set_clip(clip)
 
         ui.panel(surface, (0, 0, config.SCREEN_W, 40), (14, 16, 22))
-        if self.live_service is not None:
+        if self.live_service is not None and self.follow_live:
             clock_day, clock_min = traffic.shift_clock(
                 self.run.day, self.run.work_start_min,
                 self.run.work_duration_min, self.live_service.elapsed,
             )
-            clock = f"{traffic.weekday_label(clock_day)} {traffic.format_clock(clock_min)}"
+            clock = f"Day {clock_day} · {traffic.weekday_name(clock_day)} " \
+                    f"{traffic.format_clock(clock_min)}"
         else:
-            clock = traffic.bucket_label(self.view.scrubber.bucket) if self._has_data() else "--:--"
+            clock = (f"Day {self.day} · {traffic.weekday_name(self.day)} "
+                     f"{traffic.format_clock(int(self.view.scrubber.bucket_f * traffic.BUCKET_MIN))}"
+                     if self._has_data() else "--:--")
         ui.text(surface, a, f"{self.title}  ·  {clock}", (14, 10), size=20, color=ui.ACCENT)
         mp = pygame.mouse.get_pos()
         ui.button(surface, a, self._close_rect(), "Close [M]", mp, size=14)
@@ -196,7 +225,12 @@ class MapViewScene(GameScene):
             pygame.draw.rect(surface, ui.WHITE, (hx - 3, tr.y - 5, 6, 18), border_radius=2)
             ui.text(surface, a, traffic.bucket_label(sc.bucket),
                     (tr.right + 12, tr.y - 6), size=16, color=ui.ACCENT)
-            hint = ("LIVE - shift and kitchen continue · drag pan · scroll zoom"
+            if self.live_service:
+                ui.button(surface, a, self._now_rect(), "Now",
+                          pygame.mouse.get_pos(), size=13, enabled=not self.follow_live)
+            hint = (("LIVE - shift continues · drag timeline to review"
+                     if self.follow_live else
+                     "PAST VIEW - shift continues · Now returns live")
                     if self.live_service else
                     "drag pan · scroll zoom · SPACE replay · < > step")
             ui.text(surface, a, hint, (14, 528), size=12,

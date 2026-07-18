@@ -1,0 +1,12 @@
+{
+  "day": 5,
+  "name": "Friday Night",
+  "season": "autumn",
+  "weather": "cloudy",
+  "starting_cash": 260.00,
+  "truck": "truck_taco",
+  "location_tile": "assets/images/tiles/market_stall.png",
+  "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm", "dairy", "drink_distributor", "coffee_roaster"],
+  "goal_revenue": 140.00,
+  "walkups_per_hour": 1.8
+}

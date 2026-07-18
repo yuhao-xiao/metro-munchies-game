@@ -1,0 +1,109 @@
+{
+  "templates": {
+    "sports_game": {
+      "type": "zone_surge",
+      "label": "Sports game at {location}",
+      "notify": "Game crowds are building near {location}.",
+      "marker": "boost",
+      "effect_profile": "pulse",
+      "strength": 2.4,
+      "radius": 125,
+      "duration_min": [150, 240],
+      "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      "time_windows": [[720, 1380]],
+      "targets": ["z_arena_bk", "z_tourist_times"]
+    },
+    "concert": {
+      "type": "zone_surge",
+      "label": "Concert near {location}",
+      "notify": "A concert crowd is arriving near {location}.",
+      "marker": "boost",
+      "effect_profile": "pulse",
+      "strength": 2.0,
+      "radius": 105,
+      "duration_min": [120, 240],
+      "weekdays": ["wed", "thu", "fri", "sat", "sun"],
+      "time_windows": [[1020, 1439]],
+      "targets": ["z_arena_bk", "z_tourist_times", "z_food_union"]
+    },
+    "street_fair": {
+      "type": "zone_surge",
+      "label": "Street fair in {location}",
+      "notify": "A street fair just opened in {location}.",
+      "marker": "boost",
+      "effect_profile": "sustained",
+      "strength": 2.1,
+      "radius": 110,
+      "duration_min": [180, 300],
+      "weekdays": ["thu", "fri", "sat", "sun"],
+      "time_windows": [[600, 1080]],
+      "targets": ["z_food_union", "z_tourist_seaport", "z_food_bk"]
+    },
+    "park_festival": {
+      "type": "zone_surge",
+      "label": "Park festival at {location}",
+      "notify": "Festival crowds are gathering at {location}.",
+      "marker": "boost",
+      "effect_profile": "sustained",
+      "strength": 2.0,
+      "radius": 135,
+      "duration_min": [180, 300],
+      "weekdays": ["fri", "sat", "sun"],
+      "time_windows": [[540, 1140]],
+      "targets": ["z_park", "z_prospect_park", "z_green_bk"]
+    },
+    "office_convention": {
+      "type": "zone_surge",
+      "label": "Convention in {location}",
+      "notify": "A convention break is filling the streets in {location}.",
+      "marker": "boost",
+      "effect_profile": "pulse",
+      "strength": 1.7,
+      "radius": 95,
+      "duration_min": [90, 180],
+      "weekdays": ["mon", "tue", "wed", "thu", "fri"],
+      "time_windows": [[480, 1080]],
+      "targets": ["z_office_mid", "z_office_fidi"]
+    },
+    "night_market": {
+      "type": "zone_surge",
+      "label": "Night market in {location}",
+      "notify": "The night market is open in {location}.",
+      "marker": "boost",
+      "effect_profile": "sustained",
+      "strength": 1.9,
+      "radius": 105,
+      "duration_min": [180, 300],
+      "weekdays": ["thu", "fri", "sat", "sun"],
+      "time_windows": [[1020, 1439], [0, 120]],
+      "targets": ["z_food_union", "z_food_bk", "z_res_east"]
+    },
+    "nightlife_surge": {
+      "type": "zone_surge",
+      "label": "Nightlife surge in {location}",
+      "notify": "Nightlife crowds are spilling into the streets in {location}.",
+      "marker": "boost",
+      "effect_profile": "sustained",
+      "strength": 2.2,
+      "radius": 120,
+      "duration_min": [180, 300],
+      "weekdays": ["fri", "sat"],
+      "time_windows": [[1140, 1439], [0, 180]],
+      "targets": ["x_les", "x_soho", "z_food_bk"]
+    },
+    "transit_disruption": {
+      "type": "station_disruption",
+      "label": "Transit disruption at {location}",
+      "notify": "Transit trouble at {location} is rerouting pedestrians.",
+      "marker": "warn",
+      "effect_profile": "sustained",
+      "strength": 0.0,
+      "divert_fraction": 0.5,
+      "radius": 85,
+      "duration_min": [60, 150],
+      "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      "time_windows": [[360, 1380]],
+      "target_kind": "subway"
+    }
+  }
+}

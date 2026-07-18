@@ -163,6 +163,48 @@ def draw_spot_pin(surface, assets, name, pos, t, phase=0.0, *, selected=False,
         ui.text(surface, assets, name, box.center, size=size, color=color, center=True)
 
 
+def draw_event_markers(surface, assets, events, transform, day: int,
+                       minute_of_day: int, t: float = 0.0) -> None:
+    """Draw active timed-event areas at the map's displayed clock.
+
+    Event geometry is world-space, so the translucent area, pulse, and label all
+    pan and zoom with the same transform as streets, heat, dots, and the truck.
+    """
+    s, ox, oy = transform
+    active = [e for e in events if traffic.event_active(e, day, minute_of_day)]
+    for i, event in enumerate(active):
+        wx, wy = event.get("pos", (0, 0))
+        x, y = int(wx * s + ox), int(wy * s + oy)
+        radius = max(12, int(float(event.get("radius", 90)) * s))
+        warn = event.get("marker") == "warn"
+        color = ui.BAD if warn else ui.GOOD
+        pulse = (math.sin(t * 3.0 + i * 1.7) + 1.0) / 2.0
+
+        diameter = radius * 2 + 8
+        area = pygame.Surface((diameter, diameter), pygame.SRCALPHA)
+        center = (diameter // 2, diameter // 2)
+        pygame.draw.circle(area, (*color, 28 if warn else 34), center, radius)
+        pygame.draw.circle(area, (*color, int(125 + 70 * pulse)), center,
+                           max(2, radius - int(3 * pulse)), max(2, int(3 * s)))
+        surface.blit(area, (x - diameter // 2, y - diameter // 2))
+
+        pin_r = max(5, int(7 * min(1.8, max(0.8, s))))
+        pygame.draw.circle(surface, (16, 14, 20), (x, y), pin_r + 2)
+        pygame.draw.circle(surface, color, (x, y), pin_r)
+        mark = "!" if warn else "+"
+        ui.text(surface, assets, mark, (x, y - 1), size=11, color=ui.WHITE, center=True)
+
+        label = event.get("label", "Traffic event")
+        timing = traffic.event_time_label(event)
+        w = max(assets.font(11).size(label)[0], assets.font(10).size(timing)[0]) + 12
+        box = pygame.Rect(x - w // 2, y + pin_r + 5, w, 34)
+        ui.panel(surface, box, (14, 16, 22), border=color)
+        ui.text(surface, assets, label, (box.centerx, box.y + 4),
+                size=11, color=color, center=True)
+        ui.text(surface, assets, timing, (box.centerx, box.y + 18),
+                size=10, color=ui.WHITE, center=True)
+
+
 # --------------------------------------------------------------------------- #
 # data adapter
 # --------------------------------------------------------------------------- #
