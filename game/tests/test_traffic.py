@@ -236,6 +236,8 @@ def test_bucket_and_weekday_labels():
     assert traffic.bucket_label(95) == "23:45"
     assert traffic.weekday_label(1) == "Mon"
     assert traffic.weekday_label(6) == "Sat"
+    assert traffic.weekday_name(1) == "Monday"
+    assert traffic.weekday_name(7) == "Sunday"
 
 
 def test_shift_clock_is_proportional_and_rolls_over_midnight():
@@ -278,3 +280,74 @@ def test_shift_reference_is_reused_while_dragging_truck():
     traffic.spot_stats(run.traffic_history, g, g.pos[-1], 1, 11 * 60, 600)
     assert cached == 1
     assert len(traffic._shift_ref_cache) == cached
+
+
+def test_timed_event_is_local_and_expires():
+    g, routes = _graph_routes()
+    node = "z_arena_bk"
+    pos = g.nodes[node]["pos"]
+    event = {
+        "id": "test-game",
+        "type": "zone_surge",
+        "node": node,
+        "pos": pos,
+        "label": "Test game",
+        "marker": "boost",
+        "effect_profile": "sustained",
+        "strength": 3.0,
+        "radius": 160,
+        "start_abs_min": 11 * 60,
+        "end_abs_min": 13 * 60,
+    }
+    base = traffic.simulate_day(g, routes, 1, 1234, weather="sunny", events=[])
+    boosted = traffic.simulate_day(g, routes, 1, 1234, weather="sunny", events=[event])
+    base_foot = traffic.foot_at(base, g, pos)["by_bucket"]
+    boost_foot = traffic.foot_at(boosted, g, pos)["by_bucket"]
+    assert boost_foot[48] > base_foot[48]       # noon, inside the event
+    assert boost_foot[32] == base_foot[32]      # 08:00, before it starts
+    assert traffic.event_active(event, 1, 11 * 60)
+    assert not traffic.event_active(event, 1, 13 * 60)
+
+
+def test_shift_event_schedule_is_deterministic_and_covers_four_hour_blocks():
+    def scheduled():
+        traffic.reset_caches()
+        run = RunState(day=5, seed=2468, work_start_min=17 * 60,
+                       work_duration_min=10 * 60)
+        traffic.ensure_shift_history(run)
+        return run, traffic.schedule_shift_events(run)
+
+    run1, events1 = scheduled()
+    run2, events2 = scheduled()
+    assert events1 == events2
+
+    day_start = (run1.day - 1) * 1440
+    starts_today = [e for e in events1
+                    if day_start <= e["start_abs_min"] < day_start + 1440]
+    assert 3 <= len(starts_today) <= 5
+
+    shift_start = day_start + run1.work_start_min
+    shift_end = shift_start + run1.work_duration_min
+    for block_start in range(shift_start, shift_end, 4 * 60):
+        block_end = min(shift_end, block_start + 4 * 60)
+        assert any(e["start_abs_min"] < block_end
+                   and e["end_abs_min"] > block_start for e in events1)
+
+    # A Friday evening schedule must expose eventful flow to service gameplay
+    # and retain any event that carries into Saturday.
+    assert run1.traffic_history[5].events
+    assert 6 in run1.traffic_history
+
+
+def test_overnight_event_query_uses_absolute_campaign_time():
+    event = {
+        "id": "overnight",
+        "type": "zone_surge",
+        "node": "x_les",
+        "label": "Nightlife",
+        "start_abs_min": 5 * 1440 - 60,  # Friday 23:00
+        "end_abs_min": 5 * 1440 + 120,   # Saturday 02:00
+    }
+    assert traffic.event_active(event, 5, 23 * 60 + 30)
+    assert traffic.event_active(event, 6, 60)
+    assert not traffic.event_active(event, 6, 2 * 60)

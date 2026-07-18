@@ -188,3 +188,90 @@ def test_shift_can_finish_while_live_map_is_open():
 
     assert len(game.scenes.stack) == 1
     assert isinstance(game.scenes.current, DaySummaryScene)
+
+
+def test_live_map_can_hold_past_time_while_service_continues_then_return_now():
+    from scenes.service_scene import ServiceScene
+
+    traffic.reset_caches()
+    run = RunState(day=1, seed=1234)
+    traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
+    game = FakeGame()
+    svc = ServiceScene(game, run)
+    game.scenes.push(svc)
+    svc.elapsed = svc.shift_len * 0.7
+    svc.handle_input(InputState(keys={pygame.K_m}))
+    live = game.scenes.current
+
+    tr = live._track_rect()
+    live._seek(tr.x + tr.w * 0.2)
+    reviewed = live.view.scrubber.bucket_f
+    elapsed = svc.elapsed
+    for _ in range(30):
+        live.update(1 / 60)
+    assert svc.elapsed > elapsed
+    assert live.follow_live is False
+    assert live.view.scrubber.bucket_f == reviewed
+
+    live.follow_live = True
+    live.update(1 / 60)
+    _, current_min = traffic.shift_clock(
+        run.day, run.work_start_min, run.work_duration_min, svc.elapsed
+    )
+    assert live.view.scrubber.bucket_f == current_min / traffic.BUCKET_MIN
+
+
+def test_service_event_badge_appears_and_expires_with_duration():
+    from scenes.service_scene import ServiceScene
+
+    traffic.reset_caches()
+    run = RunState(day=1, seed=1234, work_start_min=11 * 60,
+                   work_duration_min=10 * 60)
+    traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
+    event = {
+        "id": "short-event",
+        "type": "zone_surge",
+        "node": "z_office_mid",
+        "pos": [528, 390],
+        "label": "Convention",
+        "notify": "Convention crowds arriving.",
+        "marker": "boost",
+        "radius": 90,
+        "start_abs_min": 11 * 60,
+        "end_abs_min": 11 * 60 + 30,
+        "duration_min": 30,
+    }
+    run.traffic_history[1].events = [event]
+    game = FakeGame()
+    svc = ServiceScene(game, run)
+    assert svc._active_events
+    assert svc.event_notice_t > 0
+
+    # Thirty game minutes is nine real seconds in a ten-hour shift.
+    svc.elapsed = 9.0
+    svc._refresh_event_status()
+    assert svc._active_events == []
+    assert svc.event_notice == ""
+
+
+def test_closing_grace_prevents_customer_queue_from_stalling_finished_shift():
+    from scenes.day_summary_scene import DaySummaryScene
+    from scenes.service_scene import CLOSE_GRACE_S, ServiceScene
+
+    traffic.reset_caches()
+    run = RunState(day=1, seed=1234)
+    traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
+    game = FakeGame()
+    svc = ServiceScene(game, run)
+    game.scenes.push(svc)
+    svc._spawns = []
+    svc._spawn_customer("customer_student")
+    svc.elapsed = svc.shift_len
+
+    svc.update(CLOSE_GRACE_S + 0.01)
+
+    assert isinstance(game.scenes.current, DaySummaryScene)
+    assert run.today["lost"] == 1

@@ -462,7 +462,7 @@ def route_table(graph: TrafficGraph, seed: int, k: int = K_VARIANTS) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Day-to-day variety: weather + random events
+# Day-to-day variety: weather + deterministic, time-bounded city events
 # --------------------------------------------------------------------------- #
 def weather_for_day(day: int, seed: int) -> str:
     """Authored campaign days use their level's weather; other days are seeded."""
@@ -472,19 +472,208 @@ def weather_for_day(day: int, seed: int) -> str:
     return r.choices(["sunny", "cloudy", "rain"], [0.5, 0.3, 0.2])[0]
 
 
-def roll_events(graph: TrafficGraph, rng: random.Random) -> list:
-    """15% chance of one event that dents/spikes volume (never changes routes)."""
-    if rng.random() > 0.15:
+def _event_bounds(event: dict, fallback_day: int) -> tuple[int, int]:
+    """Absolute campaign-minute bounds; legacy events remain all-day."""
+    start = event.get("start_abs_min")
+    end = event.get("end_abs_min")
+    if start is None or end is None:
+        base = (fallback_day - 1) * 1440
+        return base, base + 1440
+    return int(start), int(end)
+
+
+def event_active(event: dict, day: int, minute_of_day: int) -> bool:
+    """Whether an event is active at one campaign clock instant."""
+    absolute = (int(day) - 1) * 1440 + int(minute_of_day) % 1440
+    start, end = _event_bounds(event, day)
+    return start <= absolute < end
+
+
+def events_active_at(history: dict, day: int, minute_of_day: int) -> list[dict]:
+    """Active events at a live/review clock, deduplicated by stable event id."""
+    dt = history.get(day)
+    if dt is None:
         return []
-    if rng.random() < 0.5:
-        subs = [i for i in graph.sources if graph.kinds[i] == "subway"]
-        node = graph.node_ids[rng.choice(subs)]
-        label = graph.nodes[node].get("label", node)
-        return [{"type": "station_closure", "node": node, "label": f"{label} closed"}]
-    parks = [i for i in graph.zones
-             if graph.nodes[graph.node_ids[i]]["zone"] in ("park", "tourist")]
-    node = graph.node_ids[rng.choice(parks)]
-    return [{"type": "parade", "node": node, "label": "Street fair / parade"}]
+    seen, out = set(), []
+    for event in dt.events:
+        key = event.get("id", (event.get("type"), event.get("node"),
+                               event.get("start_abs_min")))
+        if key not in seen and event_active(event, day, minute_of_day):
+            seen.add(key)
+            out.append(event)
+    return out
+
+
+def event_time_label(event: dict) -> str:
+    """Compact weekday + clock range for notifications and map labels."""
+    start, end = _event_bounds(event, 1)
+    sd, sm = start // 1440 + 1, start % 1440
+    # End is exclusive. Showing it as a clock time is still the clearest UX.
+    ed, em = end // 1440 + 1, end % 1440
+    left = f"{weekday_label(sd)} {format_clock(sm)}"
+    right = f"{weekday_label(ed)} {format_clock(em)}" if ed != sd else format_clock(em)
+    return f"{left} - {right}"
+
+
+def _time_in_windows(minute: int, windows: list) -> bool:
+    minute %= 1440
+    return any(lo <= minute <= hi for lo, hi in windows)
+
+
+def _template_candidates(day: int, minute: int | None = None) -> list[tuple[str, dict]]:
+    key = _day_key(day)
+    out = []
+    for tid, template in content.traffic_events()["templates"].items():
+        if key not in template.get("weekdays", []):
+            continue
+        if minute is not None and not _time_in_windows(
+                minute, template.get("time_windows", [[0, 1439]])):
+            continue
+        out.append((tid, template))
+    return out
+
+
+def _event_target(graph: TrafficGraph, template: dict, rng: random.Random) -> str:
+    targets = [nid for nid in template.get("targets", []) if nid in graph.node_index]
+    if targets:
+        return rng.choice(targets)
+    kind = template.get("target_kind")
+    choices = [graph.node_ids[i] for i in graph.sources if graph.kinds[i] == kind]
+    if not choices:
+        choices = [graph.node_ids[i] for i in graph.zones]
+    return rng.choice(choices)
+
+
+def _resolved_event(graph: TrafficGraph, tid: str, template: dict,
+                    start_abs: int, rng: random.Random) -> dict:
+    duration_lo, duration_hi = template.get("duration_min", [60, 180])
+    choices = list(range(int(duration_lo), int(duration_hi) + 1, BUCKET_MIN))
+    duration = rng.choice(choices or [int(duration_lo)])
+    node = _event_target(graph, template, rng)
+    rec = graph.nodes[node]
+    pos = list(rec["pos"])
+    hood_id = hoods.hood_at(pos)
+    location = rec.get("label", hoods.all_hoods()[hood_id]["name"])
+    event_id = f"{tid}:{start_abs}:{node}"
+    return {
+        "id": event_id,
+        "template": tid,
+        "type": template["type"],
+        "node": node,
+        "pos": pos,
+        "hood": hood_id,
+        "label": template["label"].format(location=location),
+        "notify": template["notify"].format(location=location),
+        "marker": template.get("marker", "boost"),
+        "effect_profile": template.get("effect_profile", "sustained"),
+        "strength": float(template.get("strength", 1.0)),
+        "divert_fraction": float(template.get("divert_fraction", 0.5)),
+        "radius": float(template.get("radius", 90)),
+        "start_abs_min": int(start_abs),
+        "end_abs_min": int(start_abs + duration),
+        "duration_min": int(duration),
+    }
+
+
+def _random_start_for_template(day: int, template: dict, rng: random.Random) -> int:
+    lo, hi = rng.choice(template.get("time_windows", [[0, 1439]]))
+    starts = list(range(int(lo), max(int(lo) + 1, int(hi) + 1), BUCKET_MIN))
+    minute = rng.choice(starts or [int(lo)])
+    return (day - 1) * 1440 + minute
+
+
+def _unique_events(history: dict) -> dict[str, dict]:
+    out = {}
+    for dt in history.values():
+        for event in dt.events:
+            key = event.get("id", f"legacy:{dt.day}:{event.get('type')}:{event.get('node')}")
+            out[key] = event
+    return out
+
+
+def _overlaps(event: dict, start_abs: int, end_abs: int, day: int) -> bool:
+    start, end = _event_bounds(event, day)
+    return start < end_abs and end > start_abs
+
+
+def schedule_shift_events(run) -> list[dict]:
+    """Resolve surprise events after the shift is committed, then resimulate.
+
+    Each shift-anchored four-hour block gets one active event. The campaign day
+    is filled to a deterministic 3..5 event starts; an overnight endpoint keeps
+    only its guaranteed events until that next campaign day is itself committed.
+    """
+    graph = load_graph()
+    routes = route_table(graph, run.seed)
+    shift_start = (run.day - 1) * 1440 + int(run.work_start_min)
+    shift_end = shift_start + int(run.work_duration_min)
+    rng = random.Random(
+        f"{run.seed}:events:{run.day}:{run.work_start_min}:{run.work_duration_min}"
+    )
+    events = _unique_events(run.traffic_history)
+
+    # Guarantee one event overlapping each consecutive four-hour piece.
+    for block_start in range(shift_start, shift_end, 4 * 60):
+        block_end = min(shift_end, block_start + 4 * 60)
+        if any(_overlaps(e, block_start, block_end, run.day) for e in events.values()):
+            continue
+        latest = max(block_start, block_end - min(30, block_end - block_start))
+        starts = list(range(block_start, latest + 1, BUCKET_MIN)) or [block_start]
+        start_abs = rng.choice(starts)
+        event_day, minute = start_abs // 1440 + 1, start_abs % 1440
+        candidates = _template_candidates(event_day, minute)
+        if not candidates:
+            candidates = _template_candidates(event_day)
+        tid, template = rng.choice(candidates)
+        event = _resolved_event(graph, tid, template, start_abs, rng)
+        events[event["id"]] = event
+
+    # Fill the campaign day to 3..5 starts so reports show a living city beyond
+    # the player's shift. Only the start day is filled; this prevents an
+    # overnight shift from prematurely locking tomorrow's whole schedule.
+    day_rng = random.Random(
+        f"{run.seed}:events-fill:{run.day}:{run.work_start_min}:{run.work_duration_min}"
+    )
+    target_count = day_rng.randint(3, 5)
+    day_lo, day_hi = (run.day - 1) * 1440, run.day * 1440
+
+    def starts_today(event):
+        start, _ = _event_bounds(event, run.day)
+        return day_lo <= start < day_hi
+
+    attempts = 0
+    while sum(1 for e in events.values() if starts_today(e)) < target_count and attempts < 80:
+        attempts += 1
+        candidates = _template_candidates(run.day)
+        tid, template = day_rng.choice(candidates)
+        start_abs = _random_start_for_template(run.day, template, day_rng)
+        event = _resolved_event(graph, tid, template, start_abs, day_rng)
+        if event["id"] in events:
+            continue
+        # Avoid unreadable piles of markers at nearly the same place/time.
+        if any(e.get("node") == event["node"]
+               and _overlaps(e, event["start_abs_min"], event["end_abs_min"], run.day)
+               for e in events.values()):
+            continue
+        events[event["id"]] = event
+
+    touched_days = {
+        day
+        for event in events.values()
+        for day in range(
+            _event_bounds(event, run.day)[0] // 1440 + 1,
+            (_event_bounds(event, run.day)[1] - 1) // 1440 + 2,
+        )
+    }
+    touched_days.update(range(shift_start // 1440 + 1, (shift_end - 1) // 1440 + 2))
+    for day in sorted(touched_days):
+        day_start, day_end = (day - 1) * 1440, day * 1440
+        day_events = [e for e in events.values() if _overlaps(e, day_start, day_end, day)]
+        run.traffic_history[day] = simulate_day(
+            graph, routes, day, run.seed, weather=weather_for_day(day, run.seed),
+            events=sorted(day_events, key=lambda e: e.get("start_abs_min", day_start)),
+        )
+    return sorted(events.values(), key=lambda e: e.get("start_abs_min", 0))
 
 
 # --------------------------------------------------------------------------- #
@@ -503,10 +692,15 @@ def _day_group(day: int) -> str:
     return profiles["day_groups"][_day_key(day)]
 
 
+def _weekday_adjustment(day: int, key: str) -> float:
+    profiles = content.traffic_profiles()
+    return float(profiles.get("weekday_adjustments", {}).get(_day_key(day), {}).get(key, 1.0))
+
+
 def _arrival_mult(kind: str, b: int, day: int) -> float:
     """Transit/gate arrivals. Gates are flatter; buses carry a little less."""
     curve = content.traffic_profiles()["transit"][_day_group(day)]
-    m = curve[min(23, b // 4)]
+    m = curve[min(23, b // 4)] * _weekday_adjustment(day, "transit")
     if kind == "gate":
         return 0.45 + 0.65 * m
     if kind == "bus":
@@ -532,8 +726,10 @@ def _activity_mult(graph: TrafficGraph, z: int, b: int, day: int, weather: str) 
     ztype = rec["zone"]
     hood = hoods.hood_of(graph.pos[z])
     profiles = content.traffic_profiles()
-    curve = profiles["activity_profiles"][hood["activity_profile"]][_day_group(day)]
+    activity_profile = hood["activity_profile"]
+    curve = profiles["activity_profiles"][activity_profile][_day_group(day)]
     m = curve[min(23, b // 4)] * hood.get("activity_scale", 1.0)
+    m *= _weekday_adjustment(day, activity_profile)
     m *= profiles["zone_type_multiplier"].get(ztype, 1.0)
     if weather == "rain":
         m *= {"park": 0.5, "tourist": 0.6, "food": 0.9}.get(ztype, 1.0)
@@ -552,7 +748,7 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
     if weather is None:
         weather = weather_for_day(day, seed)
     if events is None:
-        events = roll_events(graph, rng)
+        events = []
 
     dist = routes["dist"]
     paths = routes["paths"]
@@ -561,21 +757,67 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
     flows = [[[0.0, 0.0] for _ in range(n_edges)] for _ in range(NUM_BUCKETS)]
     zone_in = {z: [0.0] * NUM_BUCKETS for z in graph.zones}
 
-    parade_nodes = {e["node"] for e in events if e["type"] == "parade"}
-    closed = {graph.node_index[e["node"]] for e in events
-              if e["type"] == "station_closure"}
-    # a closed station hands half its riders to the nearest open station
-    src_scale = {s: 1.0 for s in graph.sources}
-    open_subs = [i for i in graph.sources
-                 if graph.kinds[i] == "subway" and i not in closed]
-    for c in closed:
-        src_scale[c] = 0.0
-        if open_subs:
-            nearest = min(open_subs, key=lambda s: dist[s][c])
-            src_scale[nearest] += 0.5
+    def active(event: dict, bucket: int) -> bool:
+        return event_active(event, day, bucket * BUCKET_MIN)
 
-    def parade_boost(z: int) -> float:
-        return 2.5 if graph.node_ids[z] in parade_nodes else 1.0
+    def event_shape(event: dict, bucket: int) -> float:
+        start, end = _event_bounds(event, day)
+        if end <= start:
+            return 0.0
+        absolute = (day - 1) * 1440 + bucket * BUCKET_MIN
+        phase = max(0.0, min(1.0, (absolute - start) / (end - start)))
+        if event.get("effect_profile") != "pulse":
+            return 1.0
+        # Venue events make an arrival wave, settle while people are inside,
+        # then produce a second (smaller) street wave as the crowd leaves.
+        arrival = math.exp(-((phase - 0.20) / 0.20) ** 2)
+        departure = 0.75 * math.exp(-((phase - 0.90) / 0.13) ** 2)
+        return 0.38 + 0.62 * max(arrival, departure)
+
+    def event_zone_mult(z: int, bucket: int) -> float:
+        mult = 1.0
+        zx, zy = graph.pos[z]
+        for event in events:
+            if event.get("type") not in ("zone_surge", "parade") or not active(event, bucket):
+                continue
+            if event.get("type") == "parade" and graph.node_ids[z] == event.get("node"):
+                mult *= float(event.get("strength", 2.5))
+                continue
+            pos = event.get("pos")
+            if pos is None and event.get("node") in graph.node_index:
+                pos = graph.pos[graph.node_index[event["node"]]]
+            if pos is None:
+                continue
+            radius = max(1.0, float(event.get("radius", 90.0)))
+            distance = math.hypot(zx - pos[0], zy - pos[1])
+            if distance >= radius:
+                continue
+            falloff = 1.0 - distance / radius
+            strength = float(event.get("strength", 1.0))
+            mult *= 1.0 + (strength - 1.0) * falloff * event_shape(event, bucket)
+        return mult
+
+    def activity(z: int, bucket: int) -> float:
+        return _activity_mult(graph, z, bucket, day, weather) * event_zone_mult(z, bucket)
+
+    # A timed disruption zeroes its station only while active and hands a
+    # configurable share to the nearest currently open subway.
+    src_scales = [{s: 1.0 for s in graph.sources} for _ in range(NUM_BUCKETS)]
+    disruptions = [e for e in events
+                   if e.get("type") in ("station_disruption", "station_closure")
+                   and e.get("node") in graph.node_index]
+    for b in range(NUM_BUCKETS):
+        closed = {graph.node_index[e["node"]] for e in disruptions if active(e, b)}
+        open_subs = [i for i in graph.sources
+                     if graph.kinds[i] == "subway" and i not in closed]
+        for event in disruptions:
+            c = graph.node_index[event["node"]]
+            if c not in closed:
+                continue
+            src_scales[b][c] = 0.0
+            if open_subs:
+                nearest = min(open_subs, key=lambda s: dist[s][c])
+                src_scales[b][nearest] += float(event.get("divert_fraction", 0.5))
 
     def walk(o: int, t: int, count: float, b0: int, v: int) -> int:
         """Add a cohort of `count` walking o->t (variant v) from bucket b0.
@@ -605,8 +847,7 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
             d = dist[o][z]
             if d >= _INF:
                 continue
-            w = (_activity_mult(graph, z, bucket, day, weather) * size
-                 * parade_boost(z) / (1 + (d / 25) ** 2))
+            w = activity(z, bucket) * size / (1 + (d / 25) ** 2)
             if w > 0:
                 weights.append((z, w))
         total = sum(w for _, w in weights)
@@ -621,12 +862,11 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
 
     # --- layer 1: inbound (transit/gate arrivals fan out to zones) ---
     for s in graph.sources:
-        base = _source_base(graph, s) * src_scale[s]
-        if base <= 0:
-            continue
+        base = _source_base(graph, s)
         kind = graph.kinds[s]
         for b in range(NUM_BUCKETS):
-            vol = base * _arrival_mult(kind, b, day) * rng.uniform(0.85, 1.15)
+            vol = (base * src_scales[b][s] * _arrival_mult(kind, b, day)
+                   * rng.uniform(0.85, 1.15))
             if vol < 0.5:
                 continue
             for z, share in dest_split(s, b):
@@ -657,7 +897,8 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
                 continue
             pull = 10.0 if zt == "food" else 3.0
             dests.append((z, pull * graph.nodes[graph.node_ids[z]]["size"]
-                          * parade_boost(z) / (1 + (d / 20) ** 2)))
+                          * event_zone_mult(z, (LUNCH_START + LUNCH_END) // 2)
+                          / (1 + (d / 20) ** 2)))
         dtot = sum(w for _, w in dests)
         if dtot <= 0:
             continue
@@ -679,8 +920,8 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
         size = graph.nodes[graph.node_ids[o]]["size"]
         for b in range(NUM_BUCKETS):
             recent = sum(zone_in[o][max(0, b - 12):b + 1])
-            now = _activity_mult(graph, o, b, day, weather)
-            nxt = _activity_mult(graph, o, min(NUM_BUCKETS - 1, b + 4), day, weather)
+            now = activity(o, b)
+            nxt = activity(o, min(NUM_BUCKETS - 1, b + 4))
             drain = max(0.0, now - nxt)
             trips = 0.035 * recent + size * (1.5 * now + 5.0 * drain)
             if trips < 0.5:
@@ -704,7 +945,7 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
     # office commute has faded.
     for b in range(NUM_BUCKETS):
         for o in graph.zones:
-            origin_activity = _activity_mult(graph, o, b, day, weather)
+            origin_activity = activity(o, b)
             origin_size = graph.nodes[graph.node_ids[o]]["size"]
             for z, share in dest_split(o, b):
                 if z == o:
@@ -819,11 +1060,18 @@ def minute_bucket(minute_of_day: int) -> int:
 
 
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday",
+                  "Friday", "Saturday", "Sunday")
 
 
 def weekday_label(day: int) -> str:
     """Campaign day number -> weekday (day 1 = Monday)."""
     return _WEEKDAYS[(day - 1) % 7]
+
+
+def weekday_name(day: int) -> str:
+    """Campaign day number -> full weekday name."""
+    return _WEEKDAY_NAMES[(day - 1) % 7]
 
 
 def hood_trend(history: dict, hood_id: str, days: int = 7,

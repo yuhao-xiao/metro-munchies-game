@@ -19,7 +19,7 @@ from engine.scene import SceneManager
 from state import RunState
 from scenes.day_summary_scene import DaySummaryScene
 from scenes.location_scene import LocationScene
-from scenes.traffic_report_scene import TrafficReportScene
+from scenes.traffic_report_scene import TREND_PANEL, TrafficReportScene
 
 
 class FakeGame:
@@ -144,3 +144,23 @@ def test_slider_keeps_overlong_shift_visible_but_blocks_parking():
     loc._set_shift_handle("shift_end", loc._shift_handle_x(18 * 60))
     assert run.work_duration_min == 10 * 60
     assert loc._shift_valid() is True
+
+
+def test_report_district_list_scrolls_and_click_selects_data():
+    game = FakeGame()
+    run = _run(day=2)
+    report = TrafficReportScene(game, run)
+    game.scenes.push(report)
+
+    assert len(report._trend_rows()) == 6
+    report.handle_input(InputState(
+        mouse_pos=pygame.Rect(TREND_PANEL).center, wheel=-1
+    ))
+    assert report.hood_scroll == 1
+
+    rect, hood_id = report._trend_rows()[-1]
+    report.handle_input(InputState(
+        mouse_pos=rect.center, mouse_pressed=(True, False, False)
+    ))
+    assert report.sel_hood == hood_id
+    report.render(pygame.Surface((800, 600)))  # selected graphs/details render

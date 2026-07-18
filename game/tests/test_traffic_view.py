@@ -3,6 +3,8 @@
 import random
 import types
 
+import pygame
+
 import traffic_view as tv
 from state import DayTraffic
 
@@ -174,3 +176,31 @@ def test_trafficview_external_live_clock_moves_dots_and_heat_time():
     assert _positions(view) != before
     assert view.scrubber.bucket_f > 10.0
     assert view.scrubber.max_f == view.scrubber.bucket_f
+
+
+def test_active_event_marker_renders_and_inactive_marker_disappears():
+    pygame.font.init()
+
+    class Assets:
+        def font(self, size):
+            return pygame.font.Font(None, size)
+
+    surface = pygame.Surface((240, 180), pygame.SRCALPHA)
+    event = {
+        "id": "fair",
+        "type": "zone_surge",
+        "pos": [100, 80],
+        "label": "Street fair",
+        "marker": "boost",
+        "radius": 40,
+        "start_abs_min": 60,
+        "end_abs_min": 120,
+    }
+    tv.draw_event_markers(surface, Assets(), [event], (1.0, 0, 0),
+                          day=1, minute_of_day=90, t=0.0)
+    assert surface.get_bounding_rect().width > 0
+
+    surface.fill((0, 0, 0, 0))
+    tv.draw_event_markers(surface, Assets(), [event], (1.0, 0, 0),
+                          day=1, minute_of_day=120, t=0.0)
+    assert surface.get_bounding_rect().width == 0

@@ -93,6 +93,7 @@ C_RACK_HI = (92, 86, 88)
 C_TICKET = (232, 224, 202)   # blank order-chit paper on the ticket rail
 C_TICKET_LO = (150, 130, 90)
 HINT_ICON_SIZE = 26  # floating silhouette hints above stations (world-space)
+CLOSE_GRACE_S = 6.0  # bounded real-time cleanup after the displayed closing time
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -119,6 +120,10 @@ class ServiceScene(GameScene):
         self._inv_icons: dict[str, pygame.Surface] = {}
         self._dish_icons: dict[str, pygame.Surface] = {}
         self._hint_icons: dict[str, pygame.Surface] = {}
+        self._active_events: list[dict] = []
+        self._notified_event_ids: set[str] = set()
+        self.event_notice = ""
+        self.event_notice_t = 0.0
 
         run.today = {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0}
 
@@ -150,6 +155,7 @@ class ServiceScene(GameScene):
             seed=run.seed + run.day + 91,
             max_passers=ambient_street.passer_count(14, self.location),
         )
+        self._refresh_event_status()
 
     # ---- setup ----
     def _prestock_if_empty(self) -> None:
@@ -462,6 +468,31 @@ class ServiceScene(GameScene):
     def _say(self, msg: str) -> None:
         self.toast, self.toast_t = msg, 2.2
 
+    def _refresh_event_status(self, notify=True) -> None:
+        clock_day, clock_min = traffic.shift_clock(
+            self.run.day, self.run.work_start_min,
+            self.run.work_duration_min, self.elapsed,
+        )
+        active = traffic.events_active_at(self.run.traffic_history, clock_day, clock_min)
+        self._active_events = active
+        if not active:
+            self.event_notice = ""
+            self.event_notice_t = 0.0
+            return
+        newly_active = [
+            event for event in active
+            if event.get("id", event.get("label")) not in self._notified_event_ids
+        ]
+        if notify and newly_active:
+            event = newly_active[0]
+            self.event_notice = (
+                f"{event.get('notify', event.get('label', 'Traffic event'))}  "
+                f"{traffic.event_time_label(event)}"
+            )
+            self.event_notice_t = 6.0
+        for event in active:
+            self._notified_event_ids.add(event.get("id", event.get("label")))
+
     # ---- loop ----
     def on_input(self, input_state) -> None:
         self.cur_input = input_state
@@ -522,12 +553,19 @@ class ServiceScene(GameScene):
                          if not (e.get(Customer) and e.get(Customer).state == "leaving"
                                  and e.get(Transform).y >= 600)]
 
-        self._spawn_due()
+        if self.elapsed < self.shift_len:
+            self._spawn_due()
         self.street_life.update(dt)
         self.elapsed += dt
         self.toast_t = max(0.0, self.toast_t - dt)
-        if self.elapsed >= self.shift_len and not self._active_customers():
-            self._finish_shift()
+        self.event_notice_t = max(0.0, self.event_notice_t - dt)
+        self._refresh_event_status()
+        if self.elapsed >= self.shift_len:
+            if not self._active_customers():
+                self._finish_shift()
+            elif self.elapsed >= self.shift_len + CLOSE_GRACE_S:
+                self._close_remaining_customers()
+                self._finish_shift()
 
     def _finish_shift(self) -> None:
         """Close any live overlay, then replace this service scene with summary."""
@@ -541,6 +579,17 @@ class ServiceScene(GameScene):
 
     def _active_customers(self) -> bool:
         return any(c.get(Customer).state != "leaving" for c in self._customers())
+
+    def _close_remaining_customers(self) -> None:
+        """Bound post-close cleanup so the frozen closing clock cannot stall."""
+        remaining = sum(
+            1 for c in self._customers() if c.get(Customer).state != "leaving"
+        )
+        if remaining:
+            self.run.today["lost"] += remaining
+            self.run.reputation = max(0.0, self.run.reputation - 0.08 * remaining)
+        self.haggle = None
+        self.entities = [e for e in self.entities if not e.get(Customer)]
 
     def _spawn_due(self) -> None:
         while self._spawns and self._spawns[0]["t"] <= self.elapsed:
@@ -613,11 +662,28 @@ class ServiceScene(GameScene):
         surface.blit(img, img.get_rect(midbottom=(sx, sy + 22)))
 
     def _draw_map_hint(self, surface) -> None:
-        """Top-right reminder that the live street map is a key press away."""
+        """Top-right map control plus persistent active-event status."""
         a = self.game.assets
         r = pygame.Rect(config.SCREEN_W - 150, 8, 142, 24)
-        ui.panel(surface, r, (18, 16, 22), border=ui.DIM)
+        border = ui.WARN if self._active_events else ui.DIM
+        ui.panel(surface, r, (18, 16, 22), border=border)
         ui.text(surface, a, "[M] Street map", r.center, size=14, color=ui.ACCENT, center=True)
+        if not self._active_events:
+            return
+        pygame.draw.circle(surface, ui.WARN, (r.x + 8, r.centery), 7)
+        ui.text(surface, a, str(len(self._active_events)), (r.x + 8, r.centery - 1),
+                size=10, color=(18, 16, 22), center=True)
+        event = self._active_events[0]
+        card = pygame.Rect(config.SCREEN_W - 246, 36, 238, 48)
+        ui.panel(surface, card, (18, 16, 22),
+                 border=ui.WARN if self.event_notice_t > 0 else ui.DIM)
+        label = event.get("label", "Traffic event")
+        if len(self._active_events) > 1:
+            label += f"  +{len(self._active_events) - 1}"
+        ui.text(surface, a, label[:34], (card.x + 8, card.y + 5),
+                size=12, color=ui.WARN)
+        ui.text(surface, a, traffic.event_time_label(event), (card.x + 8, card.y + 25),
+                size=10, color=ui.WHITE)
 
     def _blit_shadow(self, surface, cx: int, feet_y: int, w: int) -> None:
         """Soft ground ellipse so a standing sprite reads as grounded, not floating."""
@@ -791,13 +857,22 @@ class ServiceScene(GameScene):
         # column separators keep the three stat groups visually distinct
         for sx in (286, 540):
             pygame.draw.line(surface, (44, 38, 44), (sx, 550), (sx, 592), 1)
-        left = max(0, int(self.shift_len - self.elapsed))
-        ui.text(surface, a, f"DAY {self.run.day}  {self.location['name']}"
+        clock_day, clock_min = traffic.shift_clock(
+            self.run.day, self.run.work_start_min,
+            self.run.work_duration_min, self.elapsed,
+        )
+        ui.text(surface, a, f"DAY {self.run.day} · {traffic.weekday_name(self.run.day)}  "
+                f"{self.location['name']}"
                 + ("  [RIVAL]" if self.location.get("rival_contested") else "")
                 + f"  demand {self.location.get('demand_multiplier', 1.0):.2f}x",
-                (16, 550), size=18)
-        time_col = ui.BAD if left <= 30 else ui.DIM
-        ui.text(surface, a, f"Time {left // 60}:{left % 60:02d}", (16, 574), size=16, color=time_col)
+                (16, 550), size=16)
+        if self.elapsed >= self.shift_len:
+            grace_left = max(0.0, self.shift_len + CLOSE_GRACE_S - self.elapsed)
+            ui.text(surface, a, f"CLOSED · finishing last customers · {grace_left:.1f}s",
+                    (16, 574), size=16, color=ui.WARN)
+        else:
+            ui.text(surface, a, f"{traffic.weekday_label(clock_day)} "
+                    f"{traffic.format_clock(clock_min)}", (16, 574), size=16, color=ui.DIM)
         coin = self._coin_icon()
         surface.blit(coin, coin.get_rect(midleft=(302, 562)))
         ui.text(surface, a, f"${self.run.cash:.2f}", (326, 550), size=22, color=ui.ACCENT)

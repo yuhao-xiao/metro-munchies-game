@@ -23,6 +23,8 @@ TREND_PANEL = (522, 48, 268, 176)
 TOD_PANEL = (522, 232, 268, 176)
 SCRUB_PANEL = (10, 416, 780, 40)
 DETAIL_STRIP = (10, 500, 780, 92)
+TREND_VISIBLE_ROWS = 6
+TREND_ROW_H = 23
 
 
 class TrafficReportScene(GameScene):
@@ -46,6 +48,7 @@ class TrafficReportScene(GameScene):
         self.view = tv.TrafficView(self.data, self.day, seed=run.seed)
         self.t = 0.0
         self._drag = None
+        self.hood_scroll = 0
 
     # ---- geometry ----
     def _street_bbox(self):
@@ -76,6 +79,24 @@ class TrafficReportScene(GameScene):
         cx, cy = self._hood_center(hid)
         return pygame.Rect(cx - 26, cy - 14, 52, 28)
 
+    def _trend_order(self):
+        trends = {
+            hid: traffic.hood_trend(self.data.history, hid, days=7, end_day=self.day)
+            for hid in self.hoods
+        }
+        return sorted(self.hoods, key=lambda h: -(trends[h][-1][1] if trends[h] else 0))
+
+    def _trend_rows(self):
+        px, py, pw, _ = TREND_PANEL
+        order = self._trend_order()
+        max_scroll = max(0, len(order) - TREND_VISIBLE_ROWS)
+        self.hood_scroll = max(0, min(max_scroll, self.hood_scroll))
+        visible = order[self.hood_scroll:self.hood_scroll + TREND_VISIBLE_ROWS]
+        return [
+            (pygame.Rect(px + 6, py + 27 + i * TREND_ROW_H, pw - 12, TREND_ROW_H - 1), hid)
+            for i, hid in enumerate(visible)
+        ]
+
     # ---- input ----
     def on_input(self, input_state):
         cur, prev = input_state, self.prev_input
@@ -91,8 +112,14 @@ class TrafficReportScene(GameScene):
         for i, d in enumerate(self._chip_days()):
             if ui.just_pressed(prev, cur, pygame.K_1 + i):
                 self._set_day(d)
-        if cur.wheel and pygame.Rect(MAP_PANEL).collidepoint(cur.mouse_pos):
-            self.cam.zoom_by(1.15 ** cur.wheel, cur.mouse_pos)
+        if cur.wheel:
+            if pygame.Rect(TREND_PANEL).collidepoint(cur.mouse_pos):
+                max_scroll = max(0, len(self.hoods) - TREND_VISIBLE_ROWS)
+                self.hood_scroll = max(
+                    0, min(max_scroll, self.hood_scroll - cur.wheel)
+                )
+            elif pygame.Rect(MAP_PANEL).collidepoint(cur.mouse_pos):
+                self.cam.zoom_by(1.15 ** cur.wheel, cur.mouse_pos)
 
         pos = cur.mouse_pos
         left = cur.mouse_pressed[0]
@@ -113,6 +140,11 @@ class TrafficReportScene(GameScene):
                 for i, d in enumerate(self._chip_days()):
                     if self._chip_rect(i).collidepoint(pos):
                         self._set_day(d)
+            elif any(rect.collidepoint(pos) for rect, _ in self._trend_rows()):
+                for rect, hid in self._trend_rows():
+                    if rect.collidepoint(pos):
+                        self.sel_hood = hid
+                        break
             elif pygame.Rect(MAP_PANEL).collidepoint(pos):
                 self._drag = {"last": pos, "moved": 0, "start": pos}
         elif left and self.view.scrubber.dragging:
@@ -177,6 +209,10 @@ class TrafficReportScene(GameScene):
         tv.draw_street_graph(surface, self.graph, self.cam.transform(),
                              color=tv.STREET_DIM)
         self.view.draw(surface, self.cam.transform())
+        dt = self.data.day_traffic(self.day)
+        shown_min = int(self.view.scrubber.bucket_f * traffic.BUCKET_MIN)
+        tv.draw_event_markers(surface, a, dt.events, self.cam.transform(),
+                              self.day, shown_min, self.t)
         s, _, _ = self.cam.transform()
         for hid, h in self.hoods.items():
             cx, cy = self._hood_center(hid)
@@ -187,40 +223,64 @@ class TrafficReportScene(GameScene):
             pygame.draw.circle(layer, (*h["tint"], 150 if sel else 70), (r, r), r, 2)
             surface.blit(layer, (cx - r, cy - r))
             ui.text(surface, a, h["name"], (cx, cy - 6), size=11,
-                    color=ui.ACCENT if sel else ui.DIM, center=True)
+                    color=ui.WHITE, center=True)
         if self.run.park_pos:
             tv.draw_spot_pin(surface, a, "your truck",
                              self.cam.world_to_screen(*self.run.park_pos),
                              self.t, parked=True, scale=0.8, label=True,
                              truck_image=self.truck_map_img)
+        self._render_event_list(surface, dt, shown_min)
         surface.set_clip(prev_clip)
         pygame.draw.rect(surface, ui.DIM, MAP_PANEL, width=1)
-        # weather / events for the viewed day
-        dt = self.data.day_traffic(self.day)
-        tag = f"{traffic.weekday_label(self.day)}  ·  {dt.weather}"
-        if dt.events:
-            tag += "  ·  " + dt.events[0]["label"]
+        tag = f"{traffic.weekday_name(self.day)}  ·  {dt.weather}  ·  {len(dt.events)} events"
+        active = traffic.events_active_at(self.data.history, self.day, shown_min)
+        if active:
+            tag += "  ·  ACTIVE: " + active[0]["label"]
         ui.text(surface, a, tag, (MAP_PANEL[0] + 12, MAP_PANEL[1] + MAP_PANEL[3] - 20),
                 size=13, color=ui.WARN if dt.events else ui.DIM)
+
+    def _render_event_list(self, surface, dt, shown_min):
+        """Compact complete daily agenda; active rows brighten with the scrubber."""
+        if not dt.events:
+            return
+        a = self.game.assets
+        events = sorted(dt.events, key=lambda e: e.get("start_abs_min", 0))
+        box = pygame.Rect(MAP_PANEL[0] + 8, MAP_PANEL[1] + 8, 230,
+                          22 + len(events) * 24)
+        ui.panel(surface, box, (12, 14, 20), border=ui.DIM)
+        ui.text(surface, a, "CITY EVENTS", (box.x + 8, box.y + 5),
+                size=11, color=ui.DIM)
+        y = box.y + 22
+        for event in events:
+            active = traffic.event_active(event, self.day, shown_min)
+            color = ui.BAD if event.get("marker") == "warn" else ui.GOOD
+            pygame.draw.circle(surface, color, (box.x + 9, y + 6), 4)
+            ui.text(surface, a, event.get("label", "Traffic event")[:27],
+                    (box.x + 18, y), size=10, color=color if active else ui.WHITE)
+            ui.text(surface, a, traffic.event_time_label(event),
+                    (box.x + 18, y + 11), size=9, color=ui.WARN if active else ui.DIM)
+            y += 24
 
     def _render_trends(self, surface):
         a = self.game.assets
         px, py, pw, ph = TREND_PANEL
         ui.panel(surface, TREND_PANEL, ui.PANEL, border=ui.DIM)
-        ui.text(surface, a, "DISTRICT TREND (7 days)", (px + 12, py + 8),
+        ui.text(surface, a, "DISTRICTS · click / wheel", (px + 12, py + 8),
                 size=13, color=ui.DIM)
         trends = {hid: traffic.hood_trend(self.data.history, hid, days=7,
                                           end_day=self.day)
                   for hid in self.hoods}
         vmax = max((f for t in trends.values() for _, f in t), default=1.0) or 1.0
-        # busiest districts first — the report should answer "where to go next"
-        order = sorted(self.hoods, key=lambda h: -(trends[h][-1][1] if trends[h] else 0))
-        y = py + 30
-        for hid in order[:6]:
+        mp = pygame.mouse.get_pos()
+        for rect, hid in self._trend_rows():
             sel = hid == self.sel_hood
-            col = ui.ACCENT if sel else ui.DIM
-            ui.text(surface, a, self.hoods[hid]["name"][:14], (px + 10, y),
-                    size=11, color=ui.WHITE if sel else ui.DIM)
+            hovered = rect.collidepoint(mp)
+            if sel or hovered:
+                pygame.draw.rect(surface, ui.PANEL_HI, rect, border_radius=3)
+            col = ui.ACCENT if sel else ui.WHITE
+            y = rect.y + 4
+            ui.text(surface, a, self.hoods[hid]["name"][:16], (px + 10, y),
+                    size=11, color=col)
             series = [f for _, f in trends[hid]]
             if len(series) >= 2:
                 ui.sparkline(surface, (px + 148, y - 2, 74, 16), series, color=col, vmax=vmax)
@@ -229,7 +289,16 @@ class TrafficReportScene(GameScene):
             if series:
                 img = a.font(11).render(str(int(series[-1])), True, col)
                 surface.blit(img, img.get_rect(topright=(px + pw - 10, y)))
-            y += 23
+        order = self._trend_order()
+        if len(order) > TREND_VISIBLE_ROWS:
+            track = pygame.Rect(px + pw - 5, py + 28, 3,
+                                TREND_VISIBLE_ROWS * TREND_ROW_H - 3)
+            pygame.draw.rect(surface, ui.PANEL_HI, track, border_radius=2)
+            thumb_h = max(18, int(track.h * TREND_VISIBLE_ROWS / len(order)))
+            max_scroll = len(order) - TREND_VISIBLE_ROWS
+            thumb_y = track.y + int((track.h - thumb_h) * self.hood_scroll / max_scroll)
+            pygame.draw.rect(surface, ui.ACCENT,
+                             (track.x, thumb_y, track.w, thumb_h), border_radius=2)
 
     def _render_time_of_day(self, surface):
         a = self.game.assets
@@ -273,6 +342,18 @@ class TrafficReportScene(GameScene):
             pygame.draw.polygon(surface, ui.WHITE,
                                 [(pr.x + 9, pr.y + 7), (pr.x + 9, pr.y + 21), (pr.x + 21, pr.y + 14)])
         tr = self._track_rect()
+        dt = self.data.day_traffic(self.day)
+        day_start = (self.day - 1) * 1440
+        for event in dt.events:
+            start = max(0, event.get("start_abs_min", day_start) - day_start)
+            end = min(1440, event.get("end_abs_min", day_start + 1440) - day_start)
+            if end <= 0 or start >= 1440:
+                continue
+            x0 = int(tr.x + tr.w * start / 1440)
+            x1 = int(tr.x + tr.w * end / 1440)
+            color = ui.BAD if event.get("marker") == "warn" else ui.GOOD
+            pygame.draw.rect(surface, color, (x0, tr.y - 11, max(2, x1 - x0), 4),
+                             border_radius=2)
         ui.bar(surface, tr, self.view.scrubber.frac, color=ui.ACCENT, back=ui.PANEL_HI)
         hx = int(tr.x + tr.w * self.view.scrubber.frac)
         pygame.draw.rect(surface, ui.WHITE, (hx - 3, tr.y - 5, 6, 18), border_radius=2)
