@@ -303,6 +303,11 @@ class SupplyScene(GameScene):
             "history": [], "chat": [], "input_text": "", "sending": False,
             "hidden_quality": None, "hint": None, "opening_ask": 0.0,
             "relationship_recorded": False,
+            # per-ingredient record of a walk-away earlier THIS store visit (see
+            # _reengagement_line/_reengagement_note) — cleared per-ingredient on
+            # a successful purchase, wiped entirely on leaving the store since
+            # _open_deal rebuilds this dict from scratch.
+            "visit_history": {},
         }
 
     def _pick_ingredient(self, ing: str) -> None:
@@ -325,6 +330,38 @@ class SupplyScene(GameScene):
         self._reset_negotiation()
         d["mode"] = "haggle"
 
+    def _reengagement_line(self, prior: dict) -> str:
+        """Canned acknowledgment shown the instant the deal reopens (before any
+        real reply, so no network round-trip) — its wording is picked from trust
+        score so it still reads as personality, not a generic template."""
+        score = self._supplier_relationship()
+        if prior["event"] == "walk_away":  # the player was the one who ditched
+            if score < 30:
+                return "Back again? Don't waste my time twice — my price hasn't moved."
+            if score < 60:
+                return "Oh, you're back. Same price as before, just so we're clear."
+            return "Back so soon? Alright, let's pick up where we left off."
+        if score < 30:  # the supplier was the one who walked
+            return "I told you I was done at that price. Something changed?"
+        return "Figured you might come back around. My price stands."
+
+    def _reengagement_note(self, prior: dict) -> str:
+        """Injected as a system-role turn in the LLM history (never shown in the
+        chat log) so the supplier's next REAL reply is voiced with the right
+        annoyance/wariness, not just the canned reopening line above."""
+        if prior["event"] == "walk_away":
+            who = "The buyer walked away from you"
+            tone = "a little annoyed or guarded that they ditched the negotiation before"
+        else:
+            who = "You walked away from the buyer"
+            tone = "firm that your position hasn't changed since you walked"
+        return (
+            f"{who} earlier in this same visit, with no deal, after your price had "
+            f"reached ${prior['ask']:.2f}/unit (round {prior['round'] + 1}). They're now "
+            f"back to negotiate this same item again. Let that inform your tone — {tone} — "
+            f"but you're still willing to deal if they make it worth your while."
+        )
+
     def _reset_negotiation(self) -> None:
         d = self.deal
         d["round"] = 0
@@ -332,6 +369,10 @@ class SupplyScene(GameScene):
         d["opening_ask"] = d["ask"]
         d["history"] = []
         d["chat"] = [("them", f"They're asking ${d['ask']:.2f}/unit for the {content.ingredients()[d['sel_ing']]['name']}.")]
+        prior = d.get("visit_history", {}).get(d["sel_ing"])
+        if prior:
+            d["chat"].append(("them", self._reengagement_line(prior)))
+            d["history"].append({"role": "system", "content": self._reengagement_note(prior)})
         if d.get("hint"):
             d["chat"].append(("system", d["hint"]))
         d["input_text"] = ""
@@ -394,6 +435,7 @@ class SupplyScene(GameScene):
             d["round"] += 1
             d["msg"] = f"Their ask is now ${d['ask']:.2f}/unit  (round {d['round'] + 1}/{neg.MAX_ROUNDS})"
         else:  # walk
+            d["visit_history"][d["sel_ing"]] = {"event": "supplier_walk", "ask": d["ask"], "round": d["round"]}
             self._record_relationship("supplier_walk")
             d["chat"].append(("system", "They walked away. Adjust the quantity and try again."))
             self._reset_negotiation()
@@ -425,6 +467,7 @@ class SupplyScene(GameScene):
             arrive = f"arrives in {lead}d"
         name = content.ingredients()[ing]["name"]
         d["msg"] = f"Deal! {d['qty']}x {name} @ ${unit_price:.2f} = ${total:.2f} ({arrive})"
+        d["visit_history"].pop(ing, None)  # deal closed — a past walk-away no longer applies
         d["mode"] = "pick"  # back to the shelf to buy more from this store
 
     # ---- deal: clickable regions (shared by input + render) ----
@@ -474,6 +517,7 @@ class SupplyScene(GameScene):
             elif b["accept"].collidepoint(pos):
                 self._accept_ask()
             elif b["walk"].collidepoint(pos):
+                d["visit_history"][d["sel_ing"]] = {"event": "walk_away", "ask": d["ask"], "round": d["round"]}
                 self._record_relationship("walk_away")
                 d["mode"] = "pick"
 
