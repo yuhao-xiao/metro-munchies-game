@@ -15,6 +15,7 @@ import re
 
 OPEN_MARKUP = 0.10  # opening ask sits this fraction above fair
 MAX_ROUNDS = 9  # a hard cap on patience; players can accept or walk any round before this
+DEFAULT_SUPPLIER_RELATIONSHIP = 50.0
 _EPS = 1e-6
 
 _MONEY_RE = re.compile(
@@ -23,6 +24,29 @@ _MONEY_RE = re.compile(
     r"|(\d+(?:\.\d+)?)\s*(?:dollars?|bucks?|/u|per\s+unit|a\s+unit|unit)"
     r"|(\d+(?:\.\d+)?)\s*cents?"
     r"|(\d+\.\d+)"
+)
+_SELF_OFFER_BEFORE_RE = re.compile(
+    r"(?ix)"
+    r"(?:"
+    r"how\s+about|what\s+about|"
+    r"i\s*(?:'|’)?ll|i\s+will|i\s+can|i\s+would|i\s*(?:'|’)?d|"
+    r"pay(?:\s+you)?|i\s+offered|offer(?:ing)?|my\s+offer\s+is|"
+    r"settle(?:\s+(?:at|on))?|make\s+it|can\s+do|do"
+    r")"
+    r"(?:\s+(?:you|for|at|on|it|is))*\s*$"
+)
+_SELF_OFFER_AFTER_RE = re.compile(
+    r"(?ix)^\s*(?:"
+    r"is\s+my\s+offer|is\s+all\s+i\s+can\s+do|"
+    r"final\s+offer|works\s+for\s+me|"
+    r"/u|per\s+unit|a\s+unit|unit"
+    r")"
+)
+_COMPARISON_CONTEXT_RE = re.compile(
+    r"(?ix)\b(?:"
+    r"competitors?|vendors?|suppliers?|market|elsewhere|other|someone|"
+    r"they|them|their|last|yesterday|down\s+the\s+street|cheaper|charges?|charged|offered"
+    r")\b"
 )
 
 
@@ -49,6 +73,69 @@ def price_floor(supplier: dict, base_price: float, qty: int) -> float:
     fair = fair_unit_price(supplier, base_price, qty)
     give = 0.06 + (1.0 - supplier["reliability"]) * 1.2  # ~0.07 (firm) .. ~0.18 (soft)
     return round(fair * (1.0 - give), 4)
+
+
+def clamp_relationship(score: float) -> float:
+    return max(0.0, min(100.0, score))
+
+
+def supplier_relationship_label(score: float) -> str:
+    """Human-readable relationship tier for the market UI."""
+    score = clamp_relationship(score)
+    if score >= 80:
+        return "trusted"
+    if score >= 60:
+        return "friendly"
+    if score >= 40:
+        return "neutral"
+    if score >= 20:
+        return "strained"
+    return "hostile"
+
+
+def relationship_adjusted_supplier(supplier: dict, score: float | None) -> dict:
+    """Return a copy whose negotiation terms reflect supplier relationship.
+
+    This only changes haggling math. It does not change real fulfillment
+    reliability/quality rolls elsewhere in the supply scene.
+    """
+    if score is None:
+        score = DEFAULT_SUPPLIER_RELATIONSHIP
+    score = clamp_relationship(score)
+    out = dict(supplier)
+    if score >= DEFAULT_SUPPLIER_RELATIONSHIP:
+        warm = (score - DEFAULT_SUPPLIER_RELATIONSHIP) / DEFAULT_SUPPLIER_RELATIONSHIP
+        out["price_multiplier"] = supplier["price_multiplier"] * (1.0 - 0.04 * warm)
+        out["reliability"] = max(0.75, supplier["reliability"] - 0.05 * warm)
+    else:
+        cold = (DEFAULT_SUPPLIER_RELATIONSHIP - score) / DEFAULT_SUPPLIER_RELATIONSHIP
+        out["price_multiplier"] = supplier["price_multiplier"] * (1.0 + 0.06 * cold)
+        out["reliability"] = min(0.99, supplier["reliability"] + 0.07 * cold)
+    return out
+
+
+def supplier_relationship_delta(
+    event: str,
+    unit_price: float | None = None,
+    opening_price: float | None = None,
+) -> float:
+    """Relationship movement for a negotiation outcome."""
+    if event == "paid_ask":
+        return 5.0
+    if event == "haggle_deal":
+        if unit_price is None or opening_price is None or opening_price <= _EPS:
+            return 1.0
+        discount = max(0.0, (opening_price - unit_price) / opening_price)
+        if discount <= 0.03:
+            return 3.0
+        if discount <= 0.10:
+            return 1.0
+        return -2.0
+    if event == "walk_away":
+        return -4.0
+    if event == "supplier_walk":
+        return -8.0
+    return 0.0
 
 
 def supplier_counter(
@@ -136,19 +223,40 @@ def customer_reaction(
 
 def extract_unit_offer(message: str) -> float | None:
     """Best-effort parse of a buyer's per-unit offer from natural language."""
-    prices = []
-    for dollars, unit_price, cents, decimal in _MONEY_RE.findall(message):
+    candidates = []
+    for match in _MONEY_RE.finditer(message):
+        dollars, unit_price, cents, decimal = match.groups()
         if dollars:
-            prices.append(float(dollars))
+            price = float(dollars)
         elif unit_price:
-            prices.append(float(unit_price))
+            price = float(unit_price)
         elif cents:
             val = float(cents)
             # Players often type "0.90 cents" when they mean "$0.90" in-game.
-            prices.append(val / 100.0 if val > 1.0 else val)
-        elif decimal:
-            prices.append(float(decimal))
-    return round(max(prices), 4) if prices else None
+            price = val / 100.0 if val > 1.0 else val
+        else:
+            price = float(decimal)
+
+        before = message[max(0, match.start() - 48):match.start()].lower()
+        after = message[match.end():match.end() + 32].lower()
+        context = f"{before} {after}"
+        has_self_offer = bool(
+            _SELF_OFFER_BEFORE_RE.search(before) or _SELF_OFFER_AFTER_RE.search(after)
+        )
+        is_comparison = bool(_COMPARISON_CONTEXT_RE.search(context))
+
+        if has_self_offer:
+            candidates.append((2, match.start(), price))
+        elif not is_comparison and len(_MONEY_RE.findall(message)) == 1:
+            candidates.append((1, match.start(), price))
+
+    if not candidates:
+        return None
+
+    # Prefer explicit offer phrasing, then the latest matching price. That keeps
+    # "last vendor was $2.30, but I can do $2.10" anchored to the player's offer.
+    _score, _pos, price = max(candidates, key=lambda item: (item[0], item[1]))
+    return round(price, 4)
 
 
 def clamp_supplier_offer(

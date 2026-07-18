@@ -251,8 +251,38 @@ class SupplyScene(GameScene):
     def _dsupplier(self) -> dict:
         return self.suppliers[self.deal["supplier"]]
 
+    def _supplier_relationship(self, sid: str | None = None) -> float:
+        sid = sid or self.deal["supplier"]
+        return self.run.supplier_relationships.get(sid, neg.DEFAULT_SUPPLIER_RELATIONSHIP)
+
+    def _relationship_color(self, score: float):
+        if score >= 60:
+            return ui.GOOD
+        if score >= 40:
+            return ui.ACCENT
+        if score >= 20:
+            return ui.WARN
+        return (255, 110, 95)
+
+    def _relationship_text(self, sid: str | None = None) -> str:
+        score = self._supplier_relationship(sid)
+        return f"Trust {score:.0f}/100 - {neg.supplier_relationship_label(score)}"
+
+    def _deal_terms_supplier(self) -> dict:
+        return neg.relationship_adjusted_supplier(self._dsupplier(), self._supplier_relationship())
+
     def _dbase(self) -> float:
         return content.ingredients()[self.deal["sel_ing"]]["base_price"]
+
+    def _record_relationship(self, event: str, unit_price: float | None = None) -> None:
+        d = self.deal
+        if not d:
+            return
+        sid = d["supplier"]
+        before = self._supplier_relationship(sid)
+        delta = neg.supplier_relationship_delta(event, unit_price, d.get("opening_ask"))
+        after = neg.clamp_relationship(before + delta)
+        self.run.supplier_relationships[sid] = after
 
     # ---- deal: transitions & actions ----
     # Haggling is a natural-language chat with the supplier (negotiation.get_supplier_reaction),
@@ -266,7 +296,7 @@ class SupplyScene(GameScene):
             "qty": 0, "ask": 0.0, "round": 0,
             "msg": "Pick an ingredient to haggle.",
             "history": [], "chat": [], "input_text": "", "sending": False,
-            "hidden_quality": None, "hint": None,
+            "hidden_quality": None, "hint": None, "opening_ask": 0.0,
         }
 
     def _pick_ingredient(self, ing: str) -> None:
@@ -292,7 +322,8 @@ class SupplyScene(GameScene):
     def _reset_negotiation(self) -> None:
         d = self.deal
         d["round"] = 0
-        d["ask"] = neg.opening_ask(self._dsupplier(), self._dbase(), d["qty"])
+        d["ask"] = neg.opening_ask(self._deal_terms_supplier(), self._dbase(), d["qty"])
+        d["opening_ask"] = d["ask"]
         d["history"] = []
         d["chat"] = [("them", f"They're asking ${d['ask']:.2f}/unit for the {content.ingredients()[d['sel_ing']]['name']}.")]
         if d.get("hint"):
@@ -316,7 +347,7 @@ class SupplyScene(GameScene):
         d["sending"] = True
         try:
             res = neg.get_supplier_reaction(
-                self._dsupplier(), self._dbase(), d["qty"], d["ask"], d["round"], d["history"], msg,
+                self._deal_terms_supplier(), self._dbase(), d["qty"], d["ask"], d["round"], d["history"], msg,
                 hidden_quality=d["hidden_quality"],
             )
         except Exception:
@@ -328,24 +359,26 @@ class SupplyScene(GameScene):
         d["history"].append({"role": "assistant", "content": res["reply"]})
         d["chat"].append(("them", res["reply"]))
         if res["decision"] == "accept":
-            self._buy(res["price"])
+            self._buy(res["price"], event="haggle_deal")
         elif res["decision"] == "counter":
             d["ask"] = res["price"]
             d["round"] += 1
             d["msg"] = f"Their ask is now ${d['ask']:.2f}/unit  (round {d['round'] + 1}/{neg.MAX_ROUNDS})"
         else:  # walk
+            self._record_relationship("supplier_walk")
             d["chat"].append(("system", "They walked away. Adjust the quantity and try again."))
             self._reset_negotiation()
 
     def _accept_ask(self) -> None:
-        self._buy(round(self.deal["ask"], 2))
+        self._buy(round(self.deal["ask"], 2), event="paid_ask")
 
-    def _buy(self, unit_price: float) -> None:
+    def _buy(self, unit_price: float, event: str = "haggle_deal") -> None:
         d = self.deal
         total = round(unit_price * d["qty"], 2)
         if total > self.run.cash:
             d["msg"] = f"Can't afford ${total:.2f} (cash ${self.run.cash:.2f})"
             return
+        self._record_relationship(event, unit_price)
         self.run.cash -= total
         sup = self._dsupplier()
         ing = d["sel_ing"]
@@ -392,6 +425,8 @@ class SupplyScene(GameScene):
     def _deal_click(self, pos) -> None:
         d = self.deal
         if self._deal_close_btn().collidepoint(pos):
+            if d["mode"] == "haggle":
+                self._record_relationship("walk_away")
             self.deal = None
             return
         if d["mode"] == "pick":
@@ -410,6 +445,7 @@ class SupplyScene(GameScene):
             elif b["accept"].collidepoint(pos):
                 self._accept_ask()
             elif b["walk"].collidepoint(pos):
+                self._record_relationship("walk_away")
                 d["mode"] = "pick"
 
     # ---- loop ----
@@ -504,6 +540,9 @@ class SupplyScene(GameScene):
         ui.text(surface, a, sup["name"], (bx, by + 8), size=15, color=ui.WHITE, center=True)
         ui.text(surface, a, f"{badge}   lead {sup['lead_time_days']}d   min {sup['min_order']}",
                 (bx, by + 26), size=12, color=ui.ACCENT if is_corp else ui.DIM, center=True)
+        rel = self._supplier_relationship(s.get(Stall).supplier_id)
+        ui.text(surface, a, self._relationship_text(s.get(Stall).supplier_id), (bx, by + 42),
+                size=11, color=self._relationship_color(rel), center=True)
 
     def _draw_truck(self, surface) -> None:
         a = self.game.assets
@@ -572,6 +611,9 @@ class SupplyScene(GameScene):
         ui.text(surface, a, sup["name"], (DEAL_BOX.x + 20, DEAL_BOX.y + 14), size=22, color=ui.ACCENT)
         ui.text(surface, a, kind, (DEAL_BOX.right - 20, DEAL_BOX.y + 20), size=13,
                 color=ui.ACCENT if is_corp else ui.GOOD, center=True)
+        rel = self._supplier_relationship()
+        ui.text(surface, a, self._relationship_text(), (DEAL_BOX.x + 20, DEAL_BOX.y + 42),
+                size=13, color=self._relationship_color(rel))
         ui.text(surface, a, "Pick an ingredient to haggle:", (DEAL_BOX.x + 20, DEAL_BOX.y + 46),
                 size=14, color=ui.DIM)
         level_season = self.level.get("season")
@@ -596,6 +638,9 @@ class SupplyScene(GameScene):
         data = content.ingredients()[d["sel_ing"]]
         title = ui.clipped_text(f"{sup['name']} — {data['name']}", a.font(20), b.w - 40)
         ui.text(surface, a, title, (b.x + 20, b.y + 14), size=20)
+        rel = self._supplier_relationship()
+        ui.text(surface, a, self._relationship_text(), (b.right - 20, b.y + 20),
+                size=12, color=self._relationship_color(rel), center=True)
         ui.wrapped_text(
             surface, a, sup.get("persona", ""),
             (b.x + 20, b.y + 40, b.w - 40, 42),

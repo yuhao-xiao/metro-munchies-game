@@ -131,6 +131,14 @@ def test_extract_unit_offer_from_natural_language():
     assert neg.extract_unit_offer("your competitors are cheaper") is None
 
 
+def test_extract_unit_offer_ignores_comparison_prices():
+    assert neg.extract_unit_offer("your competitor is at $2.30") is None
+    assert neg.extract_unit_offer("last vendor offered $2.30") is None
+    assert neg.extract_unit_offer("last vendor offered $2.30, but I can do $2.10") == 2.10
+    assert neg.extract_unit_offer("not $2.50, I can do $2.30") == 2.30
+    assert neg.extract_unit_offer("2.30") == 2.30
+
+
 def test_clamp_rejects_a_proposal_below_floor_mid_negotiation():
     floor = neg.price_floor(SUP, BASE, 10)
     ask = neg.opening_ask(SUP, BASE, 10)
@@ -237,3 +245,71 @@ def test_supplier_reaction_corrects_downward_llm_counter(monkeypatch):
     assert res["decision"] == "accept"
     assert res["price"] == 2.30
     assert "$2.30" in res["reply"]
+
+
+# ---- supplier relationship (trust) memory across days ----
+
+def test_clamp_relationship_bounds_to_0_100():
+    assert neg.clamp_relationship(-10) == 0.0
+    assert neg.clamp_relationship(150) == 100.0
+    assert neg.clamp_relationship(55) == 55
+
+
+def test_supplier_relationship_label_thresholds():
+    assert neg.supplier_relationship_label(90) == "trusted"
+    assert neg.supplier_relationship_label(65) == "friendly"
+    assert neg.supplier_relationship_label(50) == "neutral"
+    assert neg.supplier_relationship_label(25) == "strained"
+    assert neg.supplier_relationship_label(5) == "hostile"
+
+
+def test_relationship_adjusted_supplier_is_neutral_at_default_score():
+    out = neg.relationship_adjusted_supplier(SUP, neg.DEFAULT_SUPPLIER_RELATIONSHIP)
+    assert out["price_multiplier"] == SUP["price_multiplier"]
+    assert out["reliability"] == SUP["reliability"]
+
+
+def test_relationship_adjusted_supplier_rewards_a_trusted_relationship():
+    warm = neg.relationship_adjusted_supplier(SUP, 90)
+    assert warm["price_multiplier"] < SUP["price_multiplier"]
+    assert warm["reliability"] < SUP["reliability"]
+    # a trusted supplier should open lower and hold a lower floor than a cold one
+    assert neg.opening_ask(warm, BASE, 10) < neg.opening_ask(SUP, BASE, 10)
+
+
+def test_relationship_adjusted_supplier_punishes_a_hostile_relationship():
+    cold = neg.relationship_adjusted_supplier(SUP, 5)
+    assert cold["price_multiplier"] > SUP["price_multiplier"]
+    assert cold["reliability"] > SUP["reliability"]
+    assert neg.opening_ask(cold, BASE, 10) > neg.opening_ask(SUP, BASE, 10)
+
+
+def test_relationship_adjusted_supplier_defaults_score_when_none():
+    assert neg.relationship_adjusted_supplier(SUP, None) == neg.relationship_adjusted_supplier(
+        SUP, neg.DEFAULT_SUPPLIER_RELATIONSHIP
+    )
+
+
+def test_supplier_relationship_delta_rewards_paying_full_ask():
+    assert neg.supplier_relationship_delta("paid_ask") == 5.0
+
+
+def test_supplier_relationship_delta_scales_with_how_hard_the_haggle_was():
+    # a token discount is basically the same as paying full ask
+    small = neg.supplier_relationship_delta("haggle_deal", unit_price=97, opening_price=100)
+    assert small == 3.0
+    # a moderate discount is still fine, just less warmly received
+    medium = neg.supplier_relationship_delta("haggle_deal", unit_price=92, opening_price=100)
+    assert medium == 1.0
+    # squeezing a steep discount actually damages the relationship
+    steep = neg.supplier_relationship_delta("haggle_deal", unit_price=80, opening_price=100)
+    assert steep == -2.0
+
+
+def test_supplier_relationship_delta_punishes_walking_away():
+    assert neg.supplier_relationship_delta("walk_away") < 0
+    assert neg.supplier_relationship_delta("supplier_walk") < neg.supplier_relationship_delta("walk_away")
+
+
+def test_supplier_relationship_delta_unknown_event_is_neutral():
+    assert neg.supplier_relationship_delta("something_else") == 0.0
