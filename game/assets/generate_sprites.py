@@ -778,9 +778,7 @@ def sup_cardboard_box(c):
 
 
 SUPPLY = {
-    "wooden_crate": sup_wooden_crate, "produce_crate": sup_produce_crate,
-    "meat_box": sup_meat_box, "drink_pallet": sup_drink_pallet,
-    "grain_sack": sup_grain_sack, "cardboard_box": sup_cardboard_box,
+    "wooden_crate": sup_wooden_crate,
 }
 
 
@@ -866,7 +864,7 @@ def eq_prep_table(c):
 
 
 EQUIPMENT = {
-    "grill": eq_grill, "fryer": eq_fryer, "coffee_machine": eq_coffee_machine,
+    "grill": eq_grill,
     "fridge": eq_fridge, "register": eq_register, "prep_table": eq_prep_table,
 }
 
@@ -941,10 +939,48 @@ def tile_market_stall(c):
     rect(c, 4, 20, 24, 3, BUN_D)
 
 
+# --- market ground tiles (seamless: grout/soil sits on all four edges) -------
+COBBLE_GROUT = "#4f4842"
+COBBLE_STONE = "#9c8d79"
+COBBLE_STONE_L = "#b9ab97"
+COBBLE_STONE_D = "#6f6355"
+COBBLE_STONE_ALT = "#8a7c69"
+COBBLE_STONE_ALT_D = "#63584c"
+
+
+def _cobble(c, stone, lit, shade):
+    """A 4x4 grid of rounded stones separated by grout; the grout falls on the
+    tile edges so instances abut without a visible seam."""
+    rect(c, 0, 0, 32, 32, COBBLE_GROUT)
+    for gy in range(0, 32, 8):
+        for gx in range(0, 32, 8):
+            rect(c, gx + 1, gy + 1, 6, 6, stone)
+            px(c, gx + 1, gy + 1, lit)
+            px(c, gx + 6, gy + 6, shade)
+            px(c, gx + 4, gy + 3, shade)
+
+
+def tile_market_cobble(c):
+    _cobble(c, COBBLE_STONE, COBBLE_STONE_L, COBBLE_STONE_D)
+
+
+def tile_market_cobble_alt(c):
+    _cobble(c, COBBLE_STONE_ALT, COBBLE_STONE, COBBLE_STONE_ALT_D)
+
+
+def tile_market_grass(c):
+    rect(c, 0, 0, 32, 32, GREEN_D)
+    for x, y in [(3, 8), (8, 14), (14, 6), (19, 12), (25, 9), (5, 22),
+                 (12, 27), (18, 20), (24, 28), (29, 17), (10, 4), (28, 5)]:
+        line(c, x, y, x, y - 3, GREEN)
+        px(c, x + 1, y - 3, GREEN_L)
+
+
 TILES = {
-    "road": tile_road, "sidewalk": tile_sidewalk, "grass": tile_grass,
-    "curb": tile_curb, "plaza": tile_plaza, "parking_spot": tile_parking,
-    "market_stall": tile_market_stall,
+    "sidewalk": tile_sidewalk, "grass": tile_grass,
+    "plaza": tile_plaza, "parking_spot": tile_parking,
+    "market_stall": tile_market_stall, "market_cobble": tile_market_cobble,
+    "market_cobble_alt": tile_market_cobble_alt, "market_grass": tile_market_grass,
 }
 
 
@@ -1064,11 +1100,8 @@ def ui_checkmark(c):
 
 
 UI = {
-    "coin": ui_coin, "dollar": ui_dollar, "clock": ui_clock, "star": ui_star,
-    "heart": ui_heart, "freshness_meter": ui_freshness, "order_ticket": ui_order_ticket,
-    "inventory_slot": ui_inventory_slot, "arrow": ui_arrow, "plus": ui_plus,
-    "minus": ui_minus, "low_stock_warning": ui_low_stock_warning,
-    "truck_icon": ui_truck_icon, "checkmark": ui_checkmark,
+    "coin": ui_coin,
+    "truck_icon": ui_truck_icon,
 }
 
 
@@ -1110,7 +1143,7 @@ def veh_cargo_truck(c):  # 64x32
         disc(c, wx, 24, 2, STEEL)
 
 
-VEHICLES = {"delivery_van": veh_delivery_van, "cargo_truck": veh_cargo_truck}
+VEHICLES = {"delivery_van": veh_delivery_van}
 
 
 # ===========================================================================
@@ -1507,7 +1540,7 @@ CATEGORIES = {
     "trucks": ((96, 64), TRUCKS),
 }
 
-_SIZES = {"delivery_van": (48, 32), "cargo_truck": (64, 32)}
+_SIZES = {"delivery_van": (48, 32)}
 
 
 def build_all(only=None):

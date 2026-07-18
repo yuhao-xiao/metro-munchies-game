@@ -1,4 +1,4 @@
-"""Supply phase: a walkable supplier market.
+"""Supply phase: a walkable supplier market with a scrolling camera.
 
 Walk the chef between supplier stalls and press E to haggle at each. Selection
 is spatial (mirrors ServiceScene's top-down movement + interaction overlay)
@@ -7,9 +7,17 @@ suppliers. All the negotiation/buy math is unchanged — only the presentation a
 selection differ: the round-by-round haggle state now lives in a per-stall
 ``self.deal`` dict, and ``negotiation.supplier_counter`` still drives each reply.
 
+The market is now a world larger than the screen: a ``tilemap.TileMap`` of
+cobblestone (ringed by grass) is the ground, and a ``tilemap.Camera`` follows the
+chef and scrolls, clamping to the world edges. Movement/collision run in world
+pixels exactly as before (the engine systems never knew about the screen); only
+the render pass offsets everything by the camera. The HUD and the negotiation
+overlay stay in screen space.
+
 Coordinate convention matches ServiceScene: an entity with a Collider has its
 Transform at the collider's TOP-LEFT; ``_center()`` converts to a centre point
-for distance checks and centred blits.
+for distance checks. ``_w2s()`` then maps a world point to the screen via the
+camera for the actual blits.
 """
 
 import math
@@ -19,6 +27,7 @@ import pygame
 import content
 import negotiation as neg
 import service_logic as sl
+import tilemap as tm
 import ui
 from engine import config
 from engine.components import (
@@ -40,12 +49,21 @@ from engine.systems import (
 from scenes.base import GameScene
 from state import Delivery
 
-MARKET_INTERIOR = pygame.Rect(60, 90, 680, 320)  # walkable market floor (top-left origin)
+# ---- world layout (tiles) ----
+TILE = 64
+COLS, ROWS = 16, 12  # world = 1024 x 768, larger than the 800x600 screen
+WORLD_W, WORLD_H = COLS * TILE, ROWS * TILE
 WALL = 22
+# walkable market floor (world coords): a 1-tile grass ring surrounds it.
+MARKET_INTERIOR = pygame.Rect(TILE, TILE, (COLS - 2) * TILE, (ROWS - 2) * TILE)
+
 MARKET_SPEED = 190.0
 INTERACT_RANGE = 90.0
 OFFER_STEP = 0.05
-DEAL_BOX = pygame.Rect(120, 60, 560, 500)  # negotiation overlay panel
+DEAL_BOX = pygame.Rect(120, 60, 560, 500)  # negotiation overlay panel (screen space)
+
+WALL_FILL = (92, 64, 40)
+WALL_EDGE = (58, 40, 26)
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -67,13 +85,34 @@ class SupplyScene(GameScene):
         self.toast = "Walk to a stall and press E to haggle. EXIT leads to the kitchen."
         self.toast_t = 4.0
         self.entities: list[Entity] = []
+        self.wall_rects: list[pygame.Rect] = []
+        self.tilemap = self._build_tilemap()
+        self.camera = tm.Camera(config.SCREEN_W, config.SCREEN_H, WORLD_W, WORLD_H)
         self._build_market()
+        self.camera.center_on(*_center(self.player))
 
     # ---- setup ----
+    def _build_tilemap(self) -> tm.TileMap:
+        """Cobblestone floor ringed by a one-tile grass border; a sprinkling of a
+        darker cobble variant breaks up the repetition. Deterministic so the
+        ground looks identical every run (no per-frame RNG in the render path)."""
+        tiles: list[list[str | None]] = []
+        for r in range(ROWS):
+            row: list[str | None] = []
+            for c in range(COLS):
+                if r == 0 or c == 0 or r == ROWS - 1 or c == COLS - 1:
+                    row.append("market_grass")
+                elif (r * 7 + c * 3) % 5 == 0:
+                    row.append("market_cobble_alt")
+                else:
+                    row.append("market_cobble")
+            tiles.append(row)
+        return tm.TileMap(tiles, TILE)
+
     def _build_market(self) -> None:
         self.player = (
             Entity()
-            .add(Transform(MARKET_INTERIOR.left + 20, MARKET_INTERIOR.bottom - 60))
+            .add(Transform(MARKET_INTERIOR.centerx - 20, MARKET_INTERIOR.bottom - 150))
             .add(Velocity())
             .add(Collider(40, 40))
             .add(TopDownControlled(MARKET_SPEED))
@@ -89,15 +128,17 @@ class SupplyScene(GameScene):
             pygame.Rect(MARKET_INTERIOR.left - WALL, MARKET_INTERIOR.bottom,
                         MARKET_INTERIOR.w + 2 * WALL, WALL),
         ):
+            self.wall_rects.append(r)
             self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
 
-        # one solid stall per unlocked supplier, laid out in a grid (up to 4/row).
+        # one solid stall per unlocked supplier, spread across the (larger) floor
+        # in a 3-wide grid so the market is worth walking — and scrolling — through.
         self.stalls: list[Entity] = []
-        cols, size = 4, 64
+        cols, size = 3, 64
         cell = MARKET_INTERIOR.w // cols
         for i, sid in enumerate(self.unlocked):
             cx = MARKET_INTERIOR.left + cell * (i % cols) + cell // 2
-            cy = MARKET_INTERIOR.top + 80 + (i // cols) * 140
+            cy = MARKET_INTERIOR.top + 130 + (i // cols) * 200
             stall = (
                 Entity()
                 .add(Transform(cx - size // 2, cy - size // 2))
@@ -116,6 +157,11 @@ class SupplyScene(GameScene):
             .add(Collider(ew, eh, solid=False))
         )
         self.entities.append(self.exit)
+
+    # ---- camera ----
+    def _w2s(self, x: float, y: float) -> tuple[int, int]:
+        sx, sy = self.camera.world_to_screen(x, y)
+        return (int(sx), int(sy))
 
     # ---- proximity ----
     def _nearest_stall(self):
@@ -303,16 +349,14 @@ class SupplyScene(GameScene):
                 self.want_interact = False
         else:  # freeze the player while a deal is open
             self.player.get(Velocity).dx = self.player.get(Velocity).dy = 0.0
+        self.camera.center_on(*_center(self.player))
         self.toast_t = max(0.0, self.toast_t - dt)
 
     # ---- render ----
     def render(self, surface: pygame.Surface) -> None:
-        surface.fill((28, 30, 24))
-        floor = MARKET_INTERIOR.inflate(2 * WALL, 2 * WALL)
-        pygame.draw.rect(surface, (60, 58, 44), floor, border_radius=8)
-        pygame.draw.rect(surface, (120, 130, 84), floor, width=3, border_radius=8)
-        pygame.draw.rect(surface, (74, 78, 58), MARKET_INTERIOR)
-
+        surface.fill((24, 32, 20))
+        tm.draw_tilemap(surface, self.tilemap, self.camera, self._tile_image)
+        self._draw_walls(surface)
         self._draw_stalls(surface)
         self._draw_exit(surface)
         self._draw_player(surface)
@@ -321,31 +365,44 @@ class SupplyScene(GameScene):
         if self.deal is not None:
             self._draw_deal(surface)
 
+    def _tile_image(self, key: str):
+        return self.game.assets.image(content.asset_path(f"assets/images/tiles/{key}.png"))
+
+    def _draw_walls(self, surface) -> None:
+        for w in self.wall_rects:
+            sx, sy = self._w2s(w.x, w.y)
+            r = pygame.Rect(sx, sy, w.w, w.h)
+            pygame.draw.rect(surface, WALL_FILL, r)
+            pygame.draw.rect(surface, WALL_EDGE, r, width=2)
+
     def _draw_stalls(self, surface) -> None:
         a = self.game.assets
         for s in self.stalls:
             sup = self.suppliers[s.get(Stall).supplier_id]
             cx, cy = _center(s)
+            sx, sy = self._w2s(cx, cy)
             c = s.get(Collider)
             img = a.image(content.asset_path(sup["sprite"]))
             surface.blit(pygame.transform.smoothscale(img, (int(c.w), int(c.h))),
-                         (int(cx - c.w / 2), int(cy - c.h / 2)))
-            ui.text(surface, a, sup["name"], (cx, cy + c.h / 2 + 6), size=13,
+                         (sx - int(c.w / 2), sy - int(c.h / 2)))
+            ui.text(surface, a, sup["name"], (sx, sy + c.h / 2 + 6), size=13,
                     color=ui.WHITE, center=True)
             ui.text(surface, a, f"lead {sup['lead_time_days']}d  min {sup['min_order']}",
-                    (cx, cy + c.h / 2 + 22), size=11, color=ui.DIM, center=True)
+                    (sx, sy + c.h / 2 + 22), size=11, color=ui.DIM, center=True)
 
     def _draw_exit(self, surface) -> None:
         a = self.game.assets
         t, c = self.exit.get(Transform), self.exit.get(Collider)
-        rect = pygame.Rect(int(t.x), int(t.y), int(c.w), int(c.h))
+        sx, sy = self._w2s(t.x, t.y)
+        rect = pygame.Rect(sx, sy, int(c.w), int(c.h))
         ui.panel(surface, rect, (40, 60, 44), border=ui.GOOD)
         ui.text(surface, a, "EXIT ▸ Kitchen", rect.center, size=13, color=ui.GOOD, center=True)
 
     def _draw_player(self, surface) -> None:
         cx, cy = _center(self.player)
+        sx, sy = self._w2s(cx, cy)
         img = self.game.assets.image(self.player.get(Sprite).image_path)
-        surface.blit(img, img.get_rect(midbottom=(int(cx), int(cy) + 22)))
+        surface.blit(img, img.get_rect(midbottom=(sx, sy + 22)))
 
     def _draw_prompt(self, surface) -> None:
         if self.deal is not None:
@@ -356,16 +413,17 @@ class SupplyScene(GameScene):
         if target is None:
             return
         cx, cy = _center(target)
-        pygame.draw.circle(surface, ui.ACCENT, (int(cx), int(cy)), 46, width=2)
+        sx, sy = self._w2s(cx, cy)
+        pygame.draw.circle(surface, ui.ACCENT, (sx, sy), 46, width=2)
         hint = "[E] haggle" if stall is not None else "[E] leave"
-        ui.text(surface, a, hint, (cx, cy - 58), size=16, color=ui.ACCENT, center=True)
+        ui.text(surface, a, hint, (sx, sy - 58), size=16, color=ui.ACCENT, center=True)
 
     def _draw_hud(self, surface) -> None:
         a = self.game.assets
         pygame.draw.rect(surface, (18, 20, 14), (0, 540, config.SCREEN_W, 60))
         ui.text(surface, a, f"SUPPLY MARKET — Day {self.run.day}", (16, 550), size=18)
         ui.text(surface, a, f"${self.run.cash:.2f}", (16, 574), size=16, color=ui.ACCENT)
-        ui.text(surface, a, "WASD/arrows move    E haggle at a stall / leave via EXIT",
+        ui.text(surface, a, "WASD/arrows move (camera follows)    E haggle / leave via EXIT",
                 (config.SCREEN_W // 2, 12), size=14, color=ui.DIM, center=True)
         if self.toast_t > 0:
             ui.text(surface, a, self.toast, (config.SCREEN_W // 2, 516), size=18,
