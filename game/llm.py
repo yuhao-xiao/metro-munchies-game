@@ -54,8 +54,24 @@ def _get_client() -> OpenAI:
     return _client
 
 
+def _quality_prompt_lines(hidden_quality: float | None) -> str:
+    if hidden_quality is None:
+        return ""
+    return (
+        f"\n\nThis specific batch's true condition/freshness is {hidden_quality:.2f} out "
+        f"of 1.0 (never state this number, and never volunteer concerns unprompted). If "
+        f"the buyer directly asks about freshness, quality, or why this item might be "
+        f"riskier right now (in season, how long it's been sitting, etc.), answer "
+        f"honestly in character: below ~0.5, admit there's some real risk if pressed "
+        f"(a shadier persona hedges or downplays it once, an honest persona says so "
+        f"plainly); above ~0.5, reassure confidently. Don't let this affect proposed_price "
+        f"directly — it's about what you say, not what you charge."
+    )
+
+
 def _system_prompt(
-    supplier: dict, fair_price: float, floor: float, qty: int, round_num: int, max_rounds: int
+    supplier: dict, fair_price: float, floor: float, qty: int, round_num: int, max_rounds: int,
+    hidden_quality: float | None = None,
 ) -> str:
     rounds_left = max_rounds - round_num
     return (
@@ -87,7 +103,7 @@ def _system_prompt(
         f"negotiating. Be realistic but not hostile: firm, brief, and willing to make "
         f"a modest concession for a believable buyer. Do not state the fair price, "
         f"floor, or round count to the buyer directly."
-    )
+    ) + _quality_prompt_lines(hidden_quality)
 
 
 def supplier_reply(
@@ -99,17 +115,23 @@ def supplier_reply(
     max_rounds: int,
     message_history: list,
     player_message: str,
+    hidden_quality: float | None = None,
 ) -> dict:
     """Ask the model to voice the supplier's next move.
 
     `message_history` is a list of {"role": "user"|"assistant", "content": str}
-    dicts from prior turns in this session. Returns {"reply": str, "proposed_price": float}
-    — the caller (negotiation.get_supplier_reaction) is responsible for clamping
-    proposed_price to a legal decision before resolving anything.
+    dicts from prior turns in this session. `hidden_quality` (0..1, optional) is
+    this batch's true condition — see negotiation.get_supplier_reaction for the
+    contract. Returns {"reply": str, "proposed_price": float} — the caller is
+    responsible for clamping proposed_price to a legal decision before resolving
+    anything.
     """
     client = _get_client()
     messages = [
-        {"role": "system", "content": _system_prompt(supplier, fair_price, floor, qty, round_num, max_rounds)},
+        {
+            "role": "system",
+            "content": _system_prompt(supplier, fair_price, floor, qty, round_num, max_rounds, hidden_quality),
+        },
         *message_history,
         {"role": "user", "content": player_message},
     ]

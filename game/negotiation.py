@@ -205,15 +205,20 @@ def get_supplier_reaction(
     round_num: int,
     message_history: list,
     player_message: str,
+    hidden_quality: float | None = None,
 ) -> dict:
     """Voice the supplier's next move via the LLM, then clamp it to a legal deal.
 
     `message_history` is the prior turns of this session (see llm.supplier_reply);
-    `player_message` is what the buyer just said. The LLM only ever supplies a
-    `reply` and a `proposed_price` — this function is what turns that into an
-    authoritative decision, by running the proposal through clamp_supplier_offer()
-    exactly as if it were a haggle offer. The LLM cannot talk its way past the
-    real floor/patience math.
+    `player_message` is what the buyer just said. `hidden_quality` (0..1, see
+    sourcing_risk.hidden_quality) is this specific batch's true condition — passed
+    through so the LLM can react in character if the player probes about freshness,
+    but it never changes the price math here; the game-state consequence (shorter
+    shelf life) is applied separately, in the scene, at purchase time. The LLM only
+    ever supplies a `reply` and a `proposed_price` — this function is what turns
+    that into an authoritative decision, by running the proposal through
+    clamp_supplier_offer() exactly as if it were a haggle offer. The LLM cannot
+    talk its way past the real floor/patience math.
 
     Returns {"decision": "accept"|"counter"|"walk", "price": ..., "reply": str}.
     """
@@ -223,7 +228,8 @@ def get_supplier_reaction(
     floor = price_floor(supplier, base_price, qty)
     buyer_offer = extract_unit_offer(player_message)
     voiced = llm.supplier_reply(
-        supplier, fair, floor, qty, round_num, MAX_ROUNDS, message_history, player_message
+        supplier, fair, floor, qty, round_num, MAX_ROUNDS, message_history, player_message,
+        hidden_quality=hidden_quality,
     )
     resolved = clamp_supplier_offer(
         supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer
