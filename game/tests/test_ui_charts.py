@@ -5,6 +5,11 @@ import pygame
 import ui
 
 
+class FakeFont:
+    def size(self, s):
+        return (len(s) * 10, 10)
+
+
 def _luma(c):
     return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 
@@ -46,3 +51,29 @@ def test_series_to_bar_rects_fit_and_min_height():
         assert r.bottom == rect.bottom
         assert rect.x <= r.x and r.right <= rect.right + 1
     assert rects[2].height == 40  # the max-value bar fills the height
+
+
+def test_wrap_text_lines_keeps_lines_within_width():
+    font = FakeFont()
+    lines = ui.wrap_text_lines(
+        "Elena is cheerful but holds close to every penny on longer bakery orders",
+        font,
+        max_width=120,
+    )
+    assert len(lines) > 1
+    assert all(font.size(line)[0] <= 120 for line in lines)
+
+
+def test_wrap_text_lines_splits_words_that_are_too_long():
+    font = FakeFont()
+    lines = ui.wrap_text_lines("supercalifragilistic", font, max_width=50)
+    assert len(lines) > 1
+    assert all(font.size(line)[0] <= 50 for line in lines)
+
+
+def test_clipped_text_preserves_right_side_of_input():
+    font = FakeFont()
+    clipped = ui.clipped_text("how about 0.25? im a regular customer", font, max_width=160)
+    assert clipped.startswith("...")
+    assert clipped.endswith("customer")
+    assert font.size(clipped)[0] <= 160

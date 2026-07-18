@@ -62,6 +62,9 @@ class RunState:
     # ingredient id -> list of lots (multiple lots age independently)
     inventory: dict[str, list[StockLot]] = field(default_factory=dict)
     pending_deliveries: list[Delivery] = field(default_factory=list)
+    # supplier id -> relationship score (0..100). Starts neutral when absent.
+    # SupplyScene updates this after deals/walk-aways; negotiation.py interprets it.
+    supplier_relationships: dict[str, float] = field(default_factory=dict)
     # per-day tallies, reset each ServiceScene and read by DaySummaryScene
     today: dict = field(default_factory=lambda: {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0})
     seed: int = 1234

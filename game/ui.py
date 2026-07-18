@@ -41,6 +41,83 @@ def text(
     return rect
 
 
+def wrap_text_lines(s: str, font: pygame.font.Font, max_width: int) -> list[str]:
+    """Wrap text to fit a pixel width, splitting long words when needed."""
+    if max_width <= 0:
+        return [s]
+
+    def split_word(word: str) -> list[str]:
+        out, cur = [], ""
+        for ch in word:
+            nxt = cur + ch
+            if cur and font.size(nxt)[0] > max_width:
+                out.append(cur)
+                cur = ch
+            else:
+                cur = nxt
+        if cur:
+            out.append(cur)
+        return out or [""]
+
+    lines: list[str] = []
+    for raw in s.splitlines() or [""]:
+        line = ""
+        for word in raw.split(" "):
+            if not word:
+                candidate = line + " "
+                if font.size(candidate)[0] <= max_width:
+                    line = candidate
+                continue
+            pieces = split_word(word) if font.size(word)[0] > max_width else [word]
+            for piece in pieces:
+                candidate = piece if not line else f"{line} {piece}"
+                if font.size(candidate)[0] <= max_width:
+                    line = candidate
+                else:
+                    if line:
+                        lines.append(line)
+                    line = piece
+        lines.append(line)
+    return lines
+
+
+def clipped_text(s: str, font: pygame.font.Font, max_width: int) -> str:
+    """Keep the rightmost part of one-line input visible inside a fixed field."""
+    if font.size(s)[0] <= max_width:
+        return s
+    prefix = "..."
+    out = s
+    while out and font.size(prefix + out)[0] > max_width:
+        out = out[1:]
+    return prefix + out if out else prefix
+
+
+def wrapped_text(
+    surface: pygame.Surface,
+    assets: AssetStore,
+    s: str,
+    rect,
+    size: int = 20,
+    color=WHITE,
+    line_gap: int = 2,
+    max_lines: int | None = None,
+) -> int:
+    """Draw wrapped text inside rect. Returns the next y position after drawing."""
+    r = pygame.Rect(rect)
+    font = assets.font(size)
+    line_h = font.get_linesize() + line_gap
+    lines = wrap_text_lines(s, font, r.w)
+    if max_lines is not None:
+        lines = lines[:max_lines]
+    max_fit = max(0, r.h // line_h)
+    lines = lines[:max_fit]
+    y = r.y
+    for line in lines:
+        text(surface, assets, line, (r.x, y), size=size, color=color)
+        y += line_h
+    return y
+
+
 def panel(surface: pygame.Surface, rect, color=PANEL, border=None) -> None:
     r = pygame.Rect(rect)
     pygame.draw.rect(surface, color, r, border_radius=6)

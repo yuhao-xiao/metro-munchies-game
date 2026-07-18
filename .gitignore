@@ -220,6 +220,9 @@ __marimo__/
 .streamlit/secrets.toml
 .DS_Store
 
+# local-only notes, not meant to be committed
+/NEGOTIATION_GAPS.md
+
 # pixelart_mcp generated exports
 pixelart_mcp/output/
 
@@ -227,5 +230,6 @@ pixelart_mcp/output/
 game/user_settings.json
 
 reference-map.png
-# regenerable QA render from content/generate_traffic_map.py
-content/_overlay.png
+
+# Claude Code session transcripts
+/r1.md
