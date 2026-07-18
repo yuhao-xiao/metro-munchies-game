@@ -1,0 +1,22 @@
+{
+  "burger":       { "name": "Classic Burger",   "sprite": "assets/images/food/burger.png",       "cuisine": "burger",  "sell_price": 6.50,  "prep_time_s": 30, "ingredients": { "bun": 1, "patty": 1, "lettuce": 1, "tomato": 1 } },
+  "cheeseburger": { "name": "Cheeseburger",      "sprite": "assets/images/food/cheeseburger.png", "cuisine": "burger",  "sell_price": 7.50,  "prep_time_s": 35, "ingredients": { "bun": 1, "patty": 1, "cheese": 2, "onion": 1 } },
+  "hotdog":       { "name": "Hot Dog",           "sprite": "assets/images/food/hotdog.png",       "cuisine": "burger",  "sell_price": 4.50,  "prep_time_s": 20, "ingredients": { "bun": 1, "patty": 1, "onion": 1 } },
+  "fries":        { "name": "Fries",             "sprite": "assets/images/food/fries.png",        "cuisine": "sides",   "sell_price": 3.00,  "prep_time_s": 25, "ingredients": { "potato": 2 } },
+  "taco":         { "name": "Taco",              "sprite": "assets/images/food/taco.png",         "cuisine": "mexican", "sell_price": 3.50,  "prep_time_s": 25, "ingredients": { "tortilla": 1, "beans": 1, "cheese": 1, "tomato": 1, "lettuce": 1 } },
+  "burrito":      { "name": "Burrito",           "sprite": "assets/images/food/burrito.png",      "cuisine": "mexican", "sell_price": 7.00,  "prep_time_s": 40, "ingredients": { "tortilla": 1, "rice": 1, "beans": 1, "cheese": 1 } },
+  "nachos":       { "name": "Nachos",            "sprite": "assets/images/food/nachos.png",       "cuisine": "mexican", "sell_price": 5.50,  "prep_time_s": 20, "ingredients": { "tortilla": 2, "cheese": 2, "beans": 1, "pepper": 1 } },
+  "coffee":       { "name": "Drip Coffee",       "sprite": "assets/images/food/coffee.png",       "cuisine": "coffee",  "sell_price": 2.50,  "prep_time_s": 15, "ingredients": { "coffee_beans": 1, "cup": 1, "sugar": 1 } },
+  "latte":        { "name": "Latte",             "sprite": "assets/images/food/latte.png",        "cuisine": "coffee",  "sell_price": 4.00,  "prep_time_s": 25, "ingredients": { "coffee_beans": 1, "milk": 1, "cup": 1 } },
+  "iced_coffee":  { "name": "Iced Coffee",       "sprite": "assets/images/food/iced_coffee.png",  "cuisine": "coffee",  "sell_price": 4.50,  "prep_time_s": 25, "ingredients": { "coffee_beans": 1, "milk": 1, "ice": 1, "cup": 1 } },
+  "ramen":        { "name": "Ramen Bowl",        "sprite": "assets/images/food/ramen.png",        "cuisine": "asian",   "sell_price": 8.00,  "prep_time_s": 50, "ingredients": { "noodles_raw": 1, "egg": 1, "chicken": 1, "onion": 1 } },
+  "noodles":      { "name": "Stir-Fry Noodles",  "sprite": "assets/images/food/noodles.png",      "cuisine": "asian",   "sell_price": 6.50,  "prep_time_s": 35, "ingredients": { "noodles_raw": 1, "pepper": 1, "chicken": 1 } },
+  "dumplings":    { "name": "Dumplings",         "sprite": "assets/images/food/dumplings.png",    "cuisine": "asian",   "sell_price": 5.50,  "prep_time_s": 40, "ingredients": { "flour": 1, "chicken": 1, "onion": 1 } },
+  "ice_cream":    { "name": "Ice Cream Cone",     "sprite": "assets/images/food/ice_cream.png",    "cuisine": "dessert", "sell_price": 3.50,  "prep_time_s": 15, "ingredients": { "milk": 1, "sugar": 1, "berries": 1, "cup": 1 } },
+  "donut":        { "name": "Donut",             "sprite": "assets/images/food/donut.png",        "cuisine": "dessert", "sell_price": 2.50,  "prep_time_s": 20, "ingredients": { "flour": 1, "sugar": 1, "egg": 1 } },
+  "smoothie":     { "name": "Berry Smoothie",    "sprite": "assets/images/food/smoothie.png",     "cuisine": "dessert", "sell_price": 5.00,  "prep_time_s": 20, "ingredients": { "berries": 1, "milk": 1, "ice": 1, "cup": 1 } },
+  "pizza_slice":  { "name": "Pizza Slice",       "sprite": "assets/images/food/pizza_slice.png",  "cuisine": "italian", "sell_price": 4.00,  "prep_time_s": 30, "ingredients": { "flour": 1, "cheese": 2, "tomato": 1 } },
+  "sandwich":     { "name": "Club Sandwich",     "sprite": "assets/images/food/sandwich.png",     "cuisine": "deli",    "sell_price": 6.00,  "prep_time_s": 25, "ingredients": { "bun": 1, "cheese": 1, "lettuce": 1, "tomato": 1, "chicken": 1 } },
+  "salad":        { "name": "Garden Salad",      "sprite": "assets/images/food/salad.png",        "cuisine": "healthy", "sell_price": 5.50,  "prep_time_s": 20, "ingredients": { "lettuce": 1, "tomato": 1, "onion": 1, "cheese": 1 } },
+  "wrap":         { "name": "Chicken Wrap",      "sprite": "assets/images/food/wrap.png",         "cuisine": "deli",    "sell_price": 6.50,  "prep_time_s": 30, "ingredients": { "tortilla": 1, "chicken": 1, "lettuce": 1, "tomato": 1 } }
+}

@@ -1,0 +1,114 @@
+"""Pure haggling math for the supply phase (and, in M4, the customer register).
+
+No pygame, no scene state — the scenes hold the round-by-round state (current
+ask, current offer, round number) and call these functions to get the other
+party's response, so the whole thing is unit-testable by hand.
+
+Supplier model: there's a *fair* unit price (base price x the supplier's
+multiplier, minus any bulk discount the quantity earns). The supplier opens above
+fair and will concede toward the buyer's offer each round, but never below a
+floor. A firmer (more reliable) supplier holds a higher floor.
+"""
+
+OPEN_MARKUP = 0.10  # opening ask sits this fraction above fair
+MAX_ROUNDS = 3
+_EPS = 1e-6
+
+
+def bulk_discount(supplier: dict, qty: int) -> float:
+    """Best discount fraction unlocked by ordering `qty` (0 if none)."""
+    best = 0.0
+    for tier in supplier.get("bulk_discount_tiers", []):
+        if qty >= tier["qty"]:
+            best = max(best, tier["discount"])
+    return best
+
+
+def fair_unit_price(supplier: dict, base_price: float, qty: int) -> float:
+    return base_price * supplier["price_multiplier"] * (1.0 - bulk_discount(supplier, qty))
+
+
+def opening_ask(supplier: dict, base_price: float, qty: int) -> float:
+    return round(fair_unit_price(supplier, base_price, qty) * (1.0 + OPEN_MARKUP), 4)
+
+
+def price_floor(supplier: dict, base_price: float, qty: int) -> float:
+    """Lowest unit price the supplier will accept. Reliability firms it up: a
+    0.99-reliability supplier barely budges, a 0.90 one concedes more."""
+    fair = fair_unit_price(supplier, base_price, qty)
+    give = 0.06 + (1.0 - supplier["reliability"]) * 1.2  # ~0.07 (firm) .. ~0.18 (soft)
+    return round(fair * (1.0 - give), 4)
+
+
+def supplier_counter(
+    supplier: dict,
+    base_price: float,
+    qty: int,
+    prev_ask: float,
+    offer: float,
+    round_num: int,
+) -> dict:
+    """One negotiation step.
+
+    Returns {"decision": "accept"|"counter"|"walk", "price": unit_price}.
+    - accept: deal at `price` per unit.
+    - counter: supplier's new ask is `price`; the buyer can raise/hold/walk.
+    - walk: supplier ends the negotiation with no deal.
+    """
+    floor = price_floor(supplier, base_price, qty)
+
+    if offer >= prev_ask - _EPS:  # buyer met (or beat) the standing ask
+        return {"decision": "accept", "price": round(prev_ask, 2)}
+
+    new_ask = max(floor, (prev_ask + offer) / 2.0)
+
+    if offer >= new_ask - _EPS:  # buyer's offer covers the concession
+        return {"decision": "accept", "price": round(max(offer, floor), 2)}
+
+    if round_num + 1 >= MAX_ROUNDS:  # last round: take it if it clears the floor
+        if offer >= floor - _EPS:
+            return {"decision": "accept", "price": round(offer, 2)}
+        return {"decision": "walk", "price": round(floor, 2)}
+
+    return {"decision": "counter", "price": round(new_ask, 4)}
+
+
+# ---- customer side (M4): haggle a premium above list at the register ----
+CUSTOMER_MAX_MARKUP = 1.6  # nobody pays more than 1.6x the list price
+CUSTOMER_ROUNDS = 2
+
+
+def customer_ceiling(list_price: float, budget: float, patience_frac: float) -> float:
+    """The most this customer will pay right now: capped by budget and by a markup
+    over list, and softened when they're impatient (a low patience bar = less
+    willing to be upsold)."""
+    cap = min(budget, list_price * CUSTOMER_MAX_MARKUP)
+    return round(cap * (0.65 + 0.35 * max(0.0, min(1.0, patience_frac))), 2)
+
+
+def customer_reaction(
+    list_price: float,
+    offer_price: float,
+    budget: float,
+    patience_frac: float,
+    round_num: int,
+) -> dict:
+    """Customer's response to a proposed price at the window.
+
+    Returns {"decision": "accept"|"counter"|"leave", "price": ...}.
+    - A price at/below list is always accepted (never turn away a fair sale).
+    - Above their ceiling they counter with what they'd pay, or walk if pushed
+      too hard on the final round.
+    """
+    if offer_price <= list_price + _EPS:
+        return {"decision": "accept", "price": round(offer_price, 2)}
+
+    ceiling = customer_ceiling(list_price, budget, patience_frac)
+    if offer_price <= ceiling + _EPS:
+        return {"decision": "accept", "price": round(offer_price, 2)}
+
+    if round_num + 1 >= CUSTOMER_ROUNDS:
+        return {"decision": "leave", "price": round(ceiling, 2)}
+
+    return {"decision": "counter", "price": round(ceiling, 2)}
+

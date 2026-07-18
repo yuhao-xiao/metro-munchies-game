@@ -1,0 +1,12 @@
+{
+  "truck_burger":         { "name": "Patty Wagon",          "sprite": "assets/images/trucks/truck_burger.png",         "cuisine": "burger",  "tier": 1, "cook_stations": 2, "storage_capacity": 120, "cost": 0,     "unlocks_from": null },
+  "truck_burger_tier2":   { "name": "Patty Wagon Deluxe",   "sprite": "assets/images/trucks/truck_burger_tier2.png",   "cuisine": "burger",  "tier": 2, "cook_stations": 3, "storage_capacity": 220, "cost": 4500,  "unlocks_from": "truck_burger" },
+  "truck_taco":           { "name": "Rolling Cantina",      "sprite": "assets/images/trucks/truck_taco.png",           "cuisine": "mexican", "tier": 1, "cook_stations": 2, "storage_capacity": 120, "cost": 3000,  "unlocks_from": null },
+  "truck_taco_tier2":     { "name": "Rolling Cantina Grande","sprite": "assets/images/trucks/truck_taco_tier2.png",    "cuisine": "mexican", "tier": 2, "cook_stations": 3, "storage_capacity": 220, "cost": 5000,  "unlocks_from": "truck_taco" },
+  "truck_coffee":         { "name": "Daily Grind",          "sprite": "assets/images/trucks/truck_coffee.png",         "cuisine": "coffee",  "tier": 1, "cook_stations": 2, "storage_capacity": 100, "cost": 2500,  "unlocks_from": null },
+  "truck_coffee_tier2":   { "name": "Daily Grind Roastery",  "sprite": "assets/images/trucks/truck_coffee_tier2.png",  "cuisine": "coffee",  "tier": 2, "cook_stations": 3, "storage_capacity": 180, "cost": 4200,  "unlocks_from": "truck_coffee" },
+  "truck_noodle":         { "name": "Noodle Nomad",         "sprite": "assets/images/trucks/truck_noodle.png",         "cuisine": "asian",   "tier": 1, "cook_stations": 2, "storage_capacity": 120, "cost": 3500,  "unlocks_from": null },
+  "truck_noodle_tier2":   { "name": "Noodle Nomad Express",  "sprite": "assets/images/trucks/truck_noodle_tier2.png",  "cuisine": "asian",   "tier": 2, "cook_stations": 3, "storage_capacity": 220, "cost": 5500,  "unlocks_from": "truck_noodle" },
+  "truck_dessert":        { "name": "Sweet Ride",           "sprite": "assets/images/trucks/truck_dessert.png",        "cuisine": "dessert", "tier": 1, "cook_stations": 2, "storage_capacity": 100, "cost": 3000,  "unlocks_from": null },
+  "truck_dessert_tier2":  { "name": "Sweet Ride Parlor",    "sprite": "assets/images/trucks/truck_dessert_tier2.png",  "cuisine": "dessert", "tier": 2, "cook_stations": 3, "storage_capacity": 180, "cost": 4800,  "unlocks_from": "truck_dessert" }
+}

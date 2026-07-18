@@ -1,0 +1,90 @@
+{
+  "produce_farm": {
+    "name": "Green Acres Farm",
+    "sprite": "assets/images/buildings/produce_farm.png",
+    "sells": ["lettuce", "tomato", "onion", "potato", "pepper", "pumpkin", "berries"],
+    "price_multiplier": 0.85,
+    "lead_time_days": 2,
+    "min_order": 20,
+    "reliability": 0.95,
+    "bulk_discount_tiers": [
+      { "qty": 50, "discount": 0.05 },
+      { "qty": 200, "discount": 0.12 }
+    ]
+  },
+  "butcher": {
+    "name": "Prime Cut Butchers",
+    "sprite": "assets/images/buildings/butcher.png",
+    "sells": ["patty", "chicken", "fish"],
+    "price_multiplier": 0.90,
+    "lead_time_days": 3,
+    "min_order": 10,
+    "reliability": 0.92,
+    "bulk_discount_tiers": [
+      { "qty": 40, "discount": 0.06 },
+      { "qty": 120, "discount": 0.15 }
+    ]
+  },
+  "bakery": {
+    "name": "Rise & Shine Bakery",
+    "sprite": "assets/images/buildings/bakery.png",
+    "sells": ["bun", "flour", "tortilla"],
+    "price_multiplier": 0.88,
+    "lead_time_days": 1,
+    "min_order": 15,
+    "reliability": 0.97,
+    "bulk_discount_tiers": [
+      { "qty": 60, "discount": 0.05 },
+      { "qty": 150, "discount": 0.10 }
+    ]
+  },
+  "dairy": {
+    "name": "Meadowbrook Dairy",
+    "sprite": "assets/images/buildings/dairy.png",
+    "sells": ["milk", "cheese", "egg"],
+    "price_multiplier": 0.87,
+    "lead_time_days": 2,
+    "min_order": 12,
+    "reliability": 0.94,
+    "bulk_discount_tiers": [
+      { "qty": 48, "discount": 0.06 },
+      { "qty": 144, "discount": 0.13 }
+    ]
+  },
+  "coffee_roaster": {
+    "name": "Ember Roastery",
+    "sprite": "assets/images/buildings/coffee_roaster.png",
+    "sells": ["coffee_beans", "sugar"],
+    "price_multiplier": 0.92,
+    "lead_time_days": 4,
+    "min_order": 5,
+    "reliability": 0.90,
+    "bulk_discount_tiers": [
+      { "qty": 20, "discount": 0.08 },
+      { "qty": 80, "discount": 0.18 }
+    ]
+  },
+  "drink_distributor": {
+    "name": "CityWide Beverages",
+    "sprite": "assets/images/buildings/drink_distributor.png",
+    "sells": ["cup", "ice", "milk", "sugar"],
+    "price_multiplier": 0.80,
+    "lead_time_days": 3,
+    "min_order": 100,
+    "reliability": 0.96,
+    "bulk_discount_tiers": [
+      { "qty": 500, "discount": 0.10 },
+      { "qty": 2000, "discount": 0.22 }
+    ]
+  },
+  "wholesale_market": {
+    "name": "Downtown Wholesale Market",
+    "sprite": "assets/images/buildings/wholesale_market.png",
+    "sells": ["bun", "patty", "cheese", "lettuce", "tomato", "onion", "potato", "tortilla", "beans", "coffee_beans", "milk", "cup", "noodles_raw", "flour", "egg", "chicken", "fish", "rice", "sugar", "ice", "pepper", "pumpkin", "berries"],
+    "price_multiplier": 1.15,
+    "lead_time_days": 0,
+    "min_order": 1,
+    "reliability": 0.99,
+    "bulk_discount_tiers": []
+  }
+}

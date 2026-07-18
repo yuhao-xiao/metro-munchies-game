@@ -1,0 +1,30 @@
+{
+  "day": 2,
+  "name": "Lunch Rush",
+  "season": "summer",
+  "weather": "cloudy",
+  "starting_cash": 180.00,
+  "truck": "truck_burger",
+  "location_tile": "assets/images/tiles/sidewalk.png",
+  "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm", "dairy", "drink_distributor"],
+  "goal_revenue": 260.00,
+  "shift_length_s": 360,
+  "customer_spawns": [
+    { "t": 8,   "customer": "customer_business" },
+    { "t": 20,  "customer": "customer_business" },
+    { "t": 34,  "customer": "customer_construction" },
+    { "t": 50,  "customer": "customer_student" },
+    { "t": 62,  "customer": "customer_cyclist" },
+    { "t": 78,  "customer": "customer_business" },
+    { "t": 95,  "customer": "customer_tourist" },
+    { "t": 112, "customer": "customer_construction" },
+    { "t": 130, "customer": "customer_family" },
+    { "t": 150, "customer": "customer_business" },
+    { "t": 175, "customer": "customer_foodie" },
+    { "t": 200, "customer": "customer_student" },
+    { "t": 225, "customer": "customer_kid" },
+    { "t": 255, "customer": "customer_senior" },
+    { "t": 290, "customer": "customer_tourist" },
+    { "t": 330, "customer": "customer_family" }
+  ]
+}

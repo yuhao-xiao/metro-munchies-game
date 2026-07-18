@@ -1,0 +1,62 @@
+{
+  "midtown_plaza": {
+    "name": "Midtown Plaza",
+    "borough": "Manhattan",
+    "tile": "assets/images/tiles/plaza.png",
+    "map_pos": [490, 388],
+    "crowd": { "customer_business": 3, "customer_tourist": 3, "customer_foodie": 2, "customer_family": 1 },
+    "demand_multiplier": 1.1,
+    "nearby_suppliers": ["bakery", "produce_farm"],
+    "rent": 30.0,
+    "move_cost": 25.0,
+    "rival_contested": false
+  },
+  "fidi_sidewalk": {
+    "name": "FiDi Lunch Sidewalk",
+    "borough": "Manhattan",
+    "tile": "assets/images/tiles/sidewalk.png",
+    "map_pos": [430, 574],
+    "crowd": { "customer_business": 5, "customer_construction": 3, "customer_cyclist": 2 },
+    "demand_multiplier": 1.25,
+    "nearby_suppliers": ["wholesale_market", "coffee_roaster"],
+    "rent": 25.0,
+    "move_cost": 25.0,
+    "rival_contested": true
+  },
+  "union_market": {
+    "name": "Union Sq Market",
+    "borough": "Manhattan",
+    "tile": "assets/images/tiles/market_stall.png",
+    "map_pos": [450, 458],
+    "crowd": { "customer_foodie": 3, "customer_tourist": 3, "customer_family": 2, "customer_senior": 2 },
+    "demand_multiplier": 1.15,
+    "nearby_suppliers": ["produce_farm", "dairy", "butcher"],
+    "rent": 40.0,
+    "move_cost": 30.0,
+    "rival_contested": false
+  },
+  "brooklyn_corner": {
+    "name": "Brooklyn Work Corner",
+    "borough": "Brooklyn",
+    "tile": "assets/images/tiles/parking_spot.png",
+    "map_pos": [701, 623],
+    "crowd": { "customer_construction": 4, "customer_student": 3, "customer_cyclist": 1 },
+    "demand_multiplier": 0.9,
+    "nearby_suppliers": ["wholesale_market", "butcher"],
+    "rent": 15.0,
+    "move_cost": 20.0,
+    "rival_contested": false
+  },
+  "park_entrance": {
+    "name": "Central Park Entrance",
+    "borough": "Manhattan",
+    "tile": "assets/images/tiles/grass.png",
+    "map_pos": [565, 294],
+    "crowd": { "customer_family": 3, "customer_kid": 3, "customer_tourist": 2, "customer_cyclist": 1 },
+    "demand_multiplier": 1.0,
+    "nearby_suppliers": ["drink_distributor", "bakery"],
+    "rent": 20.0,
+    "move_cost": 20.0,
+    "rival_contested": true
+  }
+}

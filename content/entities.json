@@ -1,0 +1,10 @@
+{
+  "player_chef":   { "sprite": "assets/images/characters/chef_player.png",     "w": 48, "h": 48, "move_speed": 120, "solid": true },
+  "customer":      { "sprite": "assets/images/characters/customer_student.png", "w": 48, "h": 48, "move_speed": 40,  "solid": false },
+  "food_truck":    { "sprite": "assets/images/trucks/truck_burger.png",         "w": 96, "h": 64, "solid": true },
+  "supplier_stall":{ "sprite": "assets/images/buildings/wholesale_market.png",  "w": 64, "h": 64, "solid": true },
+  "warehouse":     { "sprite": "assets/images/buildings/warehouse.png",         "w": 64, "h": 64, "solid": true },
+  "delivery_van":  { "sprite": "assets/images/vehicles/delivery_van.png",       "w": 48, "h": 32, "move_speed": 90,  "solid": false },
+  "supply_crate":  { "sprite": "assets/images/supply/wooden_crate.png",          "w": 32, "h": 32, "solid": false },
+  "coin_pickup":   { "sprite": "assets/images/ui/coin.png",                      "w": 16, "h": 16, "solid": false }
+}

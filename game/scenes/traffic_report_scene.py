@@ -1,0 +1,302 @@
+"""Traffic Report: the end-of-day pedestrian-flow review screen.
+
+Pushed on top of DaySummaryScene; ESC / Back pops straight back to it (the
+summary keeps its snapshot underneath). Shows the NYC map with an animated heat
+overlay + ambient dots, a scrubbable day timeline, per-spot trend sparklines and
+a time-of-day histogram, so the player can read where the crowds have been before
+choosing tomorrow's parking spot.
+"""
+
+import pygame
+
+import content
+import map_view as mv
+import traffic
+import traffic_view as tv
+import ui
+from engine import config
+from scenes.base import GameScene
+
+MAP_PANEL = (10, 48, 502, 360)
+TREND_PANEL = (522, 48, 268, 176)
+TOD_PANEL = (522, 232, 268, 176)
+SCRUB_PANEL = (10, 416, 780, 40)
+DETAIL_STRIP = (10, 500, 780, 92)
+
+
+class TrafficReportScene(GameScene):
+    def __init__(self, game, run, day=None, data=None):
+        super().__init__(game, run)
+        self.locations = content.locations()
+        self.data = data if data is not None else tv.data_from_run(run)
+        days = self.data.days
+        want = day if day is not None else run.day
+        self.day = want if want in self.data.history else (days[-1] if days else want)
+        self.sel_loc = run.location_id or next(iter(self.locations))
+        self.graph = traffic.load_graph()
+        self.anchor = {lid: tuple(self.graph.pos[self.graph.location_anchor[lid]])
+                       for lid in self.locations}
+        self.map_img = mv.load_map(game.assets)
+        self.cam = mv.Camera(MAP_PANEL, mv.world_size())
+        self.cam.focus(self._loc_bbox())
+        self.view = tv.TrafficView(self.data, self.day, seed=run.seed)
+        self.t = 0.0
+        self._phase = tv.pin_phases(self.locations)
+        self._drag = None
+
+    # ---- geometry ----
+    def _loc_bbox(self):
+        xs = [p[0] for p in self.anchor.values()]
+        ys = [p[1] for p in self.anchor.values()]
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def _back_rect(self):
+        return pygame.Rect(688, 12, 100, 28)
+
+    def _chip_days(self):
+        return self.data.days[-7:]
+
+    def _chip_rect(self, i):
+        return pygame.Rect(214 + i * 40, 12, 34, 28)
+
+    def _play_rect(self):
+        return pygame.Rect(SCRUB_PANEL[0] + 10, SCRUB_PANEL[1] + 6, 28, 28)
+
+    def _track_rect(self):
+        return pygame.Rect(SCRUB_PANEL[0] + 52, SCRUB_PANEL[1] + 16, 610, 8)
+
+    def _pin_center(self, lid):
+        sx, sy = self.cam.world_to_screen(*self.anchor[lid])
+        return (int(sx), int(sy))
+
+    def _pin_rect(self, lid):
+        cx, cy = self._pin_center(lid)
+        return pygame.Rect(cx - 10, cy - 10, 20, 20)
+
+    # ---- input ----
+    def on_input(self, input_state):
+        cur, prev = input_state, self.prev_input
+        if ui.just_pressed(prev, cur, pygame.K_ESCAPE):
+            self.game.scenes.pop()
+            return
+        if ui.just_pressed(prev, cur, pygame.K_SPACE):
+            self.view.scrubber.toggle()
+        if ui.just_pressed(prev, cur, pygame.K_LEFT):
+            self.view.scrubber.nudge(-1)
+        if ui.just_pressed(prev, cur, pygame.K_RIGHT):
+            self.view.scrubber.nudge(1)
+        for i, d in enumerate(self._chip_days()):
+            if ui.just_pressed(prev, cur, pygame.K_1 + i):
+                self._set_day(d)
+        if cur.wheel and pygame.Rect(MAP_PANEL).collidepoint(cur.mouse_pos):
+            self.cam.zoom_by(1.15 ** cur.wheel, cur.mouse_pos)
+
+        pos = cur.mouse_pos
+        left = cur.mouse_pressed[0]
+        press = left and not prev.mouse_pressed[0]
+        release = not left and prev.mouse_pressed[0]
+
+        if press:
+            if self._back_rect().collidepoint(pos):
+                self.game.scenes.pop()
+                return
+            if self._play_rect().collidepoint(pos):
+                self.view.scrubber.toggle()
+            elif self._track_rect().inflate(12, 18).collidepoint(pos):
+                self.view.scrubber.dragging = True
+                self._seek(pos[0])
+            elif any(self._chip_rect(i).collidepoint(pos)
+                     for i in range(len(self._chip_days()))):
+                for i, d in enumerate(self._chip_days()):
+                    if self._chip_rect(i).collidepoint(pos):
+                        self._set_day(d)
+            elif pygame.Rect(MAP_PANEL).collidepoint(pos):
+                self._drag = {"last": pos, "moved": 0, "start": pos}
+        elif left and self.view.scrubber.dragging:
+            self._seek(pos[0])
+        elif left and self._drag is not None:
+            dx = pos[0] - self._drag["last"][0]
+            dy = pos[1] - self._drag["last"][1]
+            self.cam.pan(dx, dy)
+            self._drag["moved"] += abs(dx) + abs(dy)
+            self._drag["last"] = pos
+        elif release:
+            if self._drag is not None and self._drag["moved"] < 6:
+                for lid in self.locations:
+                    if self._pin_rect(lid).collidepoint(self._drag["start"]):
+                        self.sel_loc = lid
+            self._drag = None
+            self.view.scrubber.dragging = False
+
+    def _seek(self, mx):
+        tr = self._track_rect()
+        self.view.scrubber.seek_frac((mx - tr.x) / tr.w)
+
+    def _set_day(self, d):
+        self.day = d
+        self.view.set_day(d)
+
+    def update(self, dt):
+        self.t += dt
+        self.view.update(dt)
+
+    # ---- render ----
+    def render(self, surface):
+        a = self.game.assets
+        mp = pygame.mouse.get_pos()
+        surface.fill((18, 22, 20))
+        ui.text(surface, a, "FOOT TRAFFIC", (20, 14), size=24, color=ui.ACCENT)
+
+        for i, d in enumerate(self._chip_days()):
+            r = self._chip_rect(i)
+            sel = d == self.day
+            ui.panel(surface, r, ui.PANEL_HI if sel else ui.PANEL,
+                     border=ui.ACCENT if sel else ui.DIM)
+            ui.text(surface, a, traffic.weekday_label(d)[:2],
+                    (r.centerx, r.centery - 1), size=15,
+                    color=ui.WHITE if sel else ui.DIM, center=True)
+        ui.button(surface, a, self._back_rect(), "Back [ESC]", mp, size=15)
+
+        self._render_map(surface)
+        self._render_trends(surface)
+        self._render_time_of_day(surface)
+        self._render_scrubber(surface)
+        self._render_detail(surface)
+
+    def _render_map(self, surface):
+        a = self.game.assets
+        prev_clip = surface.get_clip()
+        surface.set_clip(pygame.Rect(MAP_PANEL))
+        mv.draw_map(surface, self.map_img, self.cam)
+        scrim = pygame.Surface((MAP_PANEL[2], MAP_PANEL[3]), pygame.SRCALPHA)
+        scrim.fill((6, 8, 16, 95))
+        surface.blit(scrim, (MAP_PANEL[0], MAP_PANEL[1]))
+        self.view.draw(surface, self.cam.transform())
+        for lid in self.locations:
+            loc = self.locations[lid]
+            sel = lid == self.sel_loc
+            parked = lid == self.run.location_id
+            tv.draw_spot_pin(surface, a, loc["name"], self._pin_center(lid),
+                             self.t, self._phase[lid], selected=sel, parked=parked,
+                             contested=loc.get("rival_contested", False),
+                             scale=0.8, label=sel or parked)
+        surface.set_clip(prev_clip)
+        pygame.draw.rect(surface, ui.DIM, MAP_PANEL, width=1)
+        # weather / events for the viewed day
+        dt = self.data.day_traffic(self.day)
+        tag = f"{traffic.weekday_label(self.day)}  ·  {dt.weather}"
+        if dt.events:
+            tag += "  ·  " + dt.events[0]["label"]
+        ui.text(surface, a, tag, (MAP_PANEL[0] + 12, MAP_PANEL[1] + MAP_PANEL[3] - 20),
+                size=13, color=ui.WARN if dt.events else ui.DIM)
+
+    def _render_trends(self, surface):
+        a = self.game.assets
+        px, py, pw, ph = TREND_PANEL
+        ui.panel(surface, TREND_PANEL, ui.PANEL, border=ui.DIM)
+        ui.text(surface, a, "TREND (last 7 days)", (px + 12, py + 8), size=13, color=ui.DIM)
+        trends = {lid: traffic.location_trend(self.data.history, lid, days=7,
+                                              end_day=self.day)
+                  for lid in self.locations}
+        vmax = max((f for t in trends.values() for _, f in t), default=1.0) or 1.0
+        y = py + 32
+        for lid in self.locations:
+            sel = lid == self.sel_loc
+            col = ui.ACCENT if sel else ui.DIM
+            ui.text(surface, a, self.locations[lid]["name"][:12], (px + 12, y),
+                    size=12, color=ui.WHITE if sel else ui.DIM)
+            series = [f for _, f in trends[lid]]
+            spark_rect = (px + 150, y - 2, 78, 18)
+            if len(series) >= 2:
+                ui.sparkline(surface, spark_rect, series, color=col, vmax=vmax)
+            else:
+                ui.text(surface, a, "collecting..", (px + 150, y), size=11, color=ui.DIM)
+            if series:
+                img = a.font(12).render(str(int(series[-1])), True, col)
+                surface.blit(img, img.get_rect(topright=(px + pw - 10, y)))
+            y += 27
+
+    def _render_time_of_day(self, surface):
+        a = self.game.assets
+        px, py, pw, ph = TOD_PANEL
+        ui.panel(surface, TOD_PANEL, ui.PANEL, border=ui.DIM)
+        ui.text(surface, a, "TIME OF DAY", (px + 12, py + 8), size=13, color=ui.DIM)
+        ui.text(surface, a, self.locations[self.sel_loc]["name"][:16], (px + 12, py + 26),
+                size=12, color=ui.ACCENT)
+        # vmax across all days for this location -> switching day stays comparable
+        vmax = 1.0
+        for d in self.data.days:
+            dt = self.data.day_traffic(d)
+            if dt and self.sel_loc in dt.location_foot:
+                vmax = max(vmax, max(dt.location_foot[self.sel_loc]["by_bucket"]))
+        dt = self.data.day_traffic(self.day)
+        series = dt.location_foot[self.sel_loc]["by_bucket"]
+        chart = (px + 12, py + 48, pw - 24, ph - 92)
+        ui.bar_chart(surface, chart, series, color=ui.PANEL_HI, vmax=vmax,
+                     highlight=self.view.scrubber.bucket)
+        # lunch-window bracket + tick labels
+        cr = pygame.Rect(chart)
+        slot = cr.w / len(series)
+        lx0 = int(cr.x + traffic.LUNCH_START * slot)
+        lx1 = int(cr.x + traffic.LUNCH_END * slot)
+        pygame.draw.line(surface, ui.GOOD, (lx0, cr.bottom + 3), (lx1, cr.bottom + 3), 2)
+        ui.text(surface, a, "lunch", ((lx0 + lx1) // 2, cr.bottom + 6), size=11,
+                color=ui.GOOD, center=True)
+        for b, lab in ((0, "7a"), (20, "12p"), (40, "5p")):
+            ui.text(surface, a, lab, (int(cr.x + b * slot), cr.bottom + 18),
+                    size=11, color=ui.DIM)
+
+    def _render_scrubber(self, surface):
+        a = self.game.assets
+        ui.panel(surface, SCRUB_PANEL, ui.PANEL)
+        pr = self._play_rect()
+        ui.panel(surface, pr, ui.PANEL_HI, border=ui.DIM)
+        if self.view.scrubber.playing:  # pause icon
+            pygame.draw.rect(surface, ui.WHITE, (pr.x + 9, pr.y + 8, 4, 12))
+            pygame.draw.rect(surface, ui.WHITE, (pr.x + 16, pr.y + 8, 4, 12))
+        else:  # play icon
+            pygame.draw.polygon(surface, ui.WHITE,
+                                [(pr.x + 9, pr.y + 7), (pr.x + 9, pr.y + 21), (pr.x + 21, pr.y + 14)])
+        tr = self._track_rect()
+        ui.bar(surface, tr, self.view.scrubber.frac, color=ui.ACCENT, back=ui.PANEL_HI)
+        hx = int(tr.x + tr.w * self.view.scrubber.frac)
+        pygame.draw.rect(surface, ui.WHITE, (hx - 3, tr.y - 5, 6, 18), border_radius=2)
+        ui.text(surface, a, traffic.bucket_label(self.view.scrubber.bucket),
+                (tr.right + 18, tr.y - 6), size=18, color=ui.ACCENT)
+        ui.text(surface, a, "SPACE play/pause · < > step · 1-7 day · drag map pan · scroll zoom",
+                (tr.x, tr.y + 14), size=11, color=ui.DIM)
+
+    def _render_detail(self, surface):
+        a = self.game.assets
+        px, py, pw, ph = DETAIL_STRIP
+        ui.panel(surface, DETAIL_STRIP, ui.PANEL, border=ui.DIM)
+        dt = self.data.day_traffic(self.day)
+        foot = dt.location_foot[self.sel_loc]
+        ui.text(surface, a, self.locations[self.sel_loc]["name"], (px + 16, py + 10),
+                size=18, color=ui.ACCENT)
+        # legend + hint under the name
+        ui.heat_legend(surface, a, pygame.Rect(px + 16, py + 44, 150, 12))
+        surface.fill(ui.WHITE, (px + 176, py + 46, 3, 3))
+        ui.text(surface, a, "= pedestrians   ·   scale fixed across days",
+                (px + 186, py + 44), size=11, color=ui.DIM)
+
+        trend = [f for _, f in traffic.location_trend(self.data.history, self.sel_loc,
+                                                      days=7, end_day=self.day)]
+        avg7 = sum(trend) / len(trend) if trend else foot["total"]
+        vs = (foot["total"] / avg7 - 1) * 100 if avg7 else 0.0
+        peak_b = foot["by_bucket"].index(max(foot["by_bucket"]))
+        busiest = max(self.locations, key=lambda l: dt.location_foot[l]["total"])
+        cells = [
+            ("Day total", f"{int(foot['total'])}", ui.WHITE),
+            ("7-day avg", f"{int(avg7)}", ui.WHITE),
+            ("vs avg", f"{vs:+.0f}%", ui.GOOD if vs >= 0 else ui.BAD),
+            ("Peak", traffic.bucket_label(peak_b), ui.WHITE),
+        ]
+        cx = px + 360
+        for label, val, col in cells:
+            ui.text(surface, a, label, (cx, py + 12), size=12, color=ui.DIM)
+            ui.text(surface, a, val, (cx, py + 30), size=20, color=col)
+            cx += 108
+        ui.text(surface, a, f"Busiest {traffic.weekday_label(self.day)}: "
+                f"{self.locations[busiest]['name']}", (px + 16, py + 68),
+                size=13, color=ui.WARN)

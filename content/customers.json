@@ -1,0 +1,11 @@
+{
+  "customer_business":     { "name": "Office Worker",     "sprite": "assets/images/characters/customer_business.png",     "patience_s": 25, "budget": 12.00, "preferred_cuisine": "coffee",  "tip_rate": 0.15 },
+  "customer_student":      { "name": "Student",           "sprite": "assets/images/characters/customer_student.png",      "patience_s": 45, "budget": 7.00,  "preferred_cuisine": "burger",  "tip_rate": 0.05 },
+  "customer_tourist":      { "name": "Tourist",           "sprite": "assets/images/characters/customer_tourist.png",      "patience_s": 60, "budget": 15.00, "preferred_cuisine": "mexican", "tip_rate": 0.20 },
+  "customer_family":       { "name": "Parent",            "sprite": "assets/images/characters/customer_family.png",       "patience_s": 35, "budget": 20.00, "preferred_cuisine": "dessert", "tip_rate": 0.12 },
+  "customer_foodie":       { "name": "Foodie",            "sprite": "assets/images/characters/customer_foodie.png",       "patience_s": 40, "budget": 18.00, "preferred_cuisine": "asian",   "tip_rate": 0.25 },
+  "customer_senior":       { "name": "Regular",           "sprite": "assets/images/characters/customer_senior.png",       "patience_s": 70, "budget": 10.00, "preferred_cuisine": "deli",    "tip_rate": 0.18 },
+  "customer_kid":          { "name": "Kid",               "sprite": "assets/images/characters/customer_kid.png",          "patience_s": 20, "budget": 5.00,  "preferred_cuisine": "dessert", "tip_rate": 0.10 },
+  "customer_construction": { "name": "Construction Crew", "sprite": "assets/images/characters/customer_construction.png", "patience_s": 30, "budget": 14.00, "preferred_cuisine": "burger",  "tip_rate": 0.15 },
+  "customer_cyclist":      { "name": "Courier",           "sprite": "assets/images/characters/customer_cyclist.png",      "patience_s": 15, "budget": 9.00,  "preferred_cuisine": "healthy", "tip_rate": 0.08 }
+}

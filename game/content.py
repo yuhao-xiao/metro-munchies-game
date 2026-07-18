@@ -1,0 +1,90 @@
+"""Load-and-cache the game's JSON content, and resolve asset paths.
+
+Content is data (ARCHITECTURE principle #6): trucks, recipes, ingredients,
+customers, suppliers, locations and per-day levels all live as JSON under the
+repo-root `content/` dir and are read here — never hardcoded in Python.
+
+Sprite paths inside the JSON are written relative to `game/` (e.g.
+"assets/images/food/burger.png"). `asset_path()` resolves them to absolute so
+the game runs from any working directory and the engine's AssetStore can cache
+them unchanged.
+"""
+
+import json
+from pathlib import Path
+
+_GAME_DIR = Path(__file__).resolve().parent  # .../game
+_CONTENT_DIR = _GAME_DIR.parent / "content"  # .../content
+
+_cache: dict[str, dict] = {}
+
+
+def asset_path(rel: str) -> str:
+    """Resolve a game-relative asset path (as stored in JSON) to an absolute path."""
+    return str(_GAME_DIR / rel)
+
+
+def _load(name: str) -> dict:
+    if name not in _cache:
+        with open(_CONTENT_DIR / f"{name}.json", encoding="utf-8") as f:
+            _cache[name] = json.load(f)
+    return _cache[name]
+
+
+def trucks() -> dict:
+    return _load("trucks")
+
+
+def recipes() -> dict:
+    return _load("recipes")
+
+
+def ingredients() -> dict:
+    return _load("ingredients")
+
+
+def customers() -> dict:
+    return _load("customers")
+
+
+def suppliers() -> dict:
+    return _load("suppliers")
+
+
+def locations() -> dict:
+    return _load("locations")
+
+
+def traffic_map() -> dict:
+    """The NYC street graph (nodes, edges, zone profiles) the traffic sim walks."""
+    return _load("traffic_map")
+
+
+def day(n: int) -> dict:
+    key = f"levels/day_{n:02d}"
+    if key not in _cache:
+        with open(_CONTENT_DIR / "levels" / f"day_{n:02d}.json", encoding="utf-8") as f:
+            _cache[key] = json.load(f)
+    return _cache[key]
+
+
+def num_days() -> int:
+    """How many day_NN.json levels make up the campaign."""
+    return len(list((_CONTENT_DIR / "levels").glob("day_*.json")))
+
+
+def upgrade_for(truck_id: str) -> str | None:
+    """The truck (if any) whose unlocks_from is this truck — i.e. its next tier."""
+    for tid, t in trucks().items():
+        if t.get("unlocks_from") == truck_id:
+            return tid
+    return None
+
+
+def recipes_for_cuisine(cuisine: str) -> dict:
+    """Recipes a given truck's cuisine can make (plus universal 'sides')."""
+    return {
+        rid: r
+        for rid, r in recipes().items()
+        if r["cuisine"] == cuisine or r["cuisine"] == "sides"
+    }
