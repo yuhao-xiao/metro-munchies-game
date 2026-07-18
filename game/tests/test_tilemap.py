@@ -49,9 +49,9 @@ def test_center_on_keeps_target_in_the_middle_of_a_big_world():
 
 def test_center_on_is_clamped_to_world_edges():
     cam = tm.Camera(800, 600, 1600, 1200)
-    cam.center_on(-999, -999)          # shove past the top-left
+    cam.center_on(-999, -999)  # shove past the top-left
     assert cam.x == 0.0 and cam.y == 0.0
-    cam.center_on(99999, 99999)        # shove past the bottom-right
+    cam.center_on(99999, 99999)  # shove past the bottom-right
     assert cam.x == 1600 - 800 and cam.y == 1200 - 600
 
 
@@ -126,7 +126,9 @@ def test_filler_buildings_spawn_with_solid_colliders():
 
     assert scene.filler_buildings
     assert all(building in scene.entities for building, _ in scene.filler_buildings)
-    assert all(building.get(Collider) is not None for building, _ in scene.filler_buildings)
+    assert all(
+        building.get(Collider) is not None for building, _ in scene.filler_buildings
+    )
     assert all(building.get(Collider).solid for building, _ in scene.filler_buildings)
 
 
@@ -134,17 +136,17 @@ def test_camera_follows_the_chef_and_clamps_to_the_world():
     from scenes import supply_scene as ss
     from scenes.supply_scene import SupplyScene
 
-    run = RunState(day=1, seed=1, location_id="midtown_plaza")
+    run = RunState(day=1, seed=1)
     scene = SupplyScene(FakeGame(), run)
 
     start_x = scene.camera.x
     right = InputState(keys={pygame.K_d})
-    for _ in range(600):                      # walk right into the wall
+    for _ in range(600):  # walk right into the wall
         scene.on_input(right)
         scene.update(1 / 60)
         scene.prev_input = right
 
-    assert scene.camera.x > start_x           # the view scrolled to follow
+    assert scene.camera.x > start_x  # the view scrolled to follow
     assert 0.0 <= scene.camera.x <= scene.camera.world_w - scene.camera.view_w
     # the chef stopped at the interior wall rather than leaving the world
     player_t = scene.player.get(Transform)

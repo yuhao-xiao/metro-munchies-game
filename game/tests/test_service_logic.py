@@ -1,5 +1,7 @@
 """Headless tests for pure service math (inventory, spoilage, sale totals)."""
 
+import random
+
 import service_logic as sl
 from state import StockLot
 
@@ -68,3 +70,14 @@ def test_sale_total_adds_tip_on_top_of_base():
 def test_sale_total_honors_a_haggled_price():
     money = sl.sale_total(BURGER, customer_tip_rate=0.0, agreed_price=5.0)
     assert money["base"] == 5.0 and money["total"] == 5.0
+
+
+def test_spawn_schedule_follows_flow_and_compressed_shift():
+    location = {"crowd": {"customer_student": 1}, "rival_contested": False}
+    quiet = [{"offset_min": i * 15, "ratio": 0.2} for i in range(8)]
+    busy = [{"offset_min": i * 15, "ratio": 2.0} for i in range(8)]
+    q = sl.build_spawn_schedule(quiet, location, random.Random(7), 120, 36, 4.0)
+    b = sl.build_spawn_schedule(busy, location, random.Random(7), 120, 36, 4.0)
+    assert len(b) > len(q)
+    assert all(0 <= s["t"] <= 36 for s in b)
+    assert all(s["customer"] == "customer_student" for s in b)

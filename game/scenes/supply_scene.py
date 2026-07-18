@@ -14,12 +14,15 @@ the pixel art stays sharp. Only the base of each building is a solid collider �
 the tall upper storeys overlap freely, and everything is painted back-to-front
 by its "feet" so walking behind a building looks right.
 
-All the negotiation/buy math is unchanged from the old menu: the round-by-round
-haggle state lives in a per-building ``self.deal`` dict and
-``negotiation.supplier_counter`` still drives each reply. Movement/collision run
-in world pixels exactly as ServiceScene's chef does (the engine systems never
-knew about the screen); only the render pass offsets everything by the camera,
-while the HUD and negotiation overlay stay in screen space.
+Haggling itself is a typed chat with the supplier: the player's message and the
+running history go to ``negotiation.get_supplier_reaction``, which gets the
+LLM's in-character reply and proposed price, then clamps that price to a legal
+accept/counter/walk via ``negotiation.clamp_supplier_offer`` before it's ever
+treated as real. Per-stall state (quantity, round, chat transcript) lives in
+``self.deal``. Movement/collision run in world pixels exactly as ServiceScene's
+chef does (the engine systems never knew about the screen); only the render
+pass offsets everything by the camera, while the HUD and negotiation overlay
+stay in screen space.
 
 Coordinate convention matches ServiceScene: an entity with a Collider has its
 Transform at the collider's TOP-LEFT; ``_center()`` converts to a centre point
@@ -33,6 +36,7 @@ import pygame
 import content
 import negotiation as neg
 import service_logic as sl
+import sourcing_risk as sr
 import tilemap as tm
 import ui
 from engine import config
@@ -68,8 +72,9 @@ MARKET_INTERIOR = pygame.Rect(TILE, TILE, (COLS - 2) * TILE, (ROWS - 2) * TILE)
 
 MARKET_SPEED = 230.0
 INTERACT_RANGE = 130.0
-OFFER_STEP = 0.05
 DEAL_BOX = pygame.Rect(120, 60, 560, 500)  # negotiation overlay panel (screen space)
+CHAT_LOG_MAX_LINES = 8  # visible wrapped message lines above the text-entry box
+CHAT_INPUT_MAX = 140  # characters
 
 # ---- district placement (world pixels) ----
 CORP_SIZE = 192          # corporate buildings: the "large corps"
@@ -119,6 +124,15 @@ TREE_PLACEMENTS = (
 # prevents a supplier from ever landing in a traffic lane.
 CORP_LOTS = (160, 544, 960, 1344)
 LOCAL_LOTS = (160, 480, 672, 960, 1344)
+
+
+def _chat_log_lines(chat: list[tuple[str, str]], font, max_width: int, max_lines: int) -> list[tuple[str, str]]:
+    lines = []
+    for speaker, msg in chat:
+        prefix = {"you": "You: ", "them": "", "system": "* "}[speaker]
+        for line in ui.wrap_text_lines(f"{prefix}{msg}", font, max_width):
+            lines.append((speaker, line))
+    return lines[-max_lines:]
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -311,35 +325,92 @@ class SupplyScene(GameScene):
     def _dsupplier(self) -> dict:
         return self.suppliers[self.deal["supplier"]]
 
+    def _supplier_relationship(self, sid: str | None = None) -> float:
+        sid = sid or self.deal["supplier"]
+        return self.run.supplier_relationships.get(sid, neg.DEFAULT_SUPPLIER_RELATIONSHIP)
+
+    def _relationship_color(self, score: float):
+        if score >= 60:
+            return ui.GOOD
+        if score >= 40:
+            return ui.ACCENT
+        if score >= 20:
+            return ui.WARN
+        return (255, 110, 95)
+
+    def _relationship_text(self, sid: str | None = None) -> str:
+        score = self._supplier_relationship(sid)
+        return f"Trust {score:.0f}/100 - {neg.supplier_relationship_label(score)}"
+
+    def _draw_relationship_meter(self, surface, rect, sid: str | None = None) -> None:
+        score = self._supplier_relationship(sid)
+        ui.bar(surface, rect, score / 100.0, color=self._relationship_color(score), back=ui.PANEL_HI)
+
+    def _deal_terms_supplier(self) -> dict:
+        return neg.relationship_adjusted_supplier(self._dsupplier(), self._supplier_relationship())
+
     def _dbase(self) -> float:
         return content.ingredients()[self.deal["sel_ing"]]["base_price"]
 
-    def _dfair(self) -> float:
-        return neg.fair_unit_price(self._dsupplier(), self._dbase(), self.deal["qty"])
-
-    def _dtotal(self) -> float:
-        return self.deal["offer"] * self.deal["qty"]
+    def _record_relationship(self, event: str, unit_price: float | None = None) -> None:
+        d = self.deal
+        if not d or d.get("relationship_recorded"):
+            return
+        sid = d["supplier"]
+        before = self._supplier_relationship(sid)
+        delta = neg.supplier_relationship_delta(event, unit_price, d.get("opening_ask"))
+        after = neg.clamp_relationship(before + delta)
+        self.run.supplier_relationships[sid] = after
+        d["relationship_recorded"] = True
 
     # ---- deal: transitions & actions ----
+    # Haggling is a natural-language chat with the supplier (negotiation.get_supplier_reaction),
+    # not the old numeric offer stepper — the player types what they'd pay and the supplier's
+    # LLM-voiced reply comes back with a decision already clamped to a legal price by
+    # negotiation.clamp_supplier_offer. `history` is the LLM message list; `chat` is the
+    # on-screen transcript (it also carries "system" lines the LLM never sees).
     def _open_deal(self, sid: str) -> None:
         self.deal = {
             "supplier": sid, "mode": "pick", "sel_ing": None,
-            "qty": 0, "offer": 0.0, "ask": 0.0, "round": 0,
+            "qty": 0, "ask": 0.0, "round": 0,
             "msg": "Pick an ingredient to haggle.",
+            "history": [], "chat": [], "input_text": "", "sending": False,
+            "hidden_quality": None, "hint": None, "opening_ask": 0.0,
+            "relationship_recorded": False,
         }
 
     def _pick_ingredient(self, ing: str) -> None:
-        self.deal["sel_ing"] = ing
-        self.deal["qty"] = self._dsupplier()["min_order"]
+        d = self.deal
+        d["sel_ing"] = ing
+        d["qty"] = self._dsupplier()["min_order"]
+        # Hidden per-lot condition, rolled once per (day, supplier, ingredient) so it's
+        # stable for this visit — off-season stock and less-reliable suppliers bias it
+        # lower, but it's never shown to the player directly (see sourcing_risk.py).
+        # `hint` is the one thing that IS shown: a rule-based, truthful nudge to probe,
+        # not a claim about how this particular lot turned out.
+        ing_data = content.ingredients()[ing]
+        level_season = self.level.get("season")
+        off_season = sr.is_off_season(ing_data, level_season)
+        d["hidden_quality"] = sr.hidden_quality(
+            ing, self._dsupplier()["name"], self.run.day, self.run.seed, off_season,
+            self._dsupplier()["reliability"],
+        )
+        d["hint"] = sr.season_hint(ing_data["name"], ing_data, level_season)
         self._reset_negotiation()
-        self.deal["mode"] = "haggle"
+        d["mode"] = "haggle"
 
     def _reset_negotiation(self) -> None:
         d = self.deal
         d["round"] = 0
-        d["ask"] = neg.opening_ask(self._dsupplier(), self._dbase(), d["qty"])
-        d["offer"] = round(self._dfair() * 0.90, 2)
-        d["msg"] = f"{content.ingredients()[d['sel_ing']]['name']}: they ask ${d['ask']:.2f}/unit"
+        d["ask"] = neg.opening_ask(self._deal_terms_supplier(), self._dbase(), d["qty"])
+        d["opening_ask"] = d["ask"]
+        d["history"] = []
+        d["chat"] = [("them", f"They're asking ${d['ask']:.2f}/unit for the {content.ingredients()[d['sel_ing']]['name']}.")]
+        if d.get("hint"):
+            d["chat"].append(("system", d["hint"]))
+        d["input_text"] = ""
+        d["relationship_recorded"] = False
+        d["msg"] = "Type an offer or a case for a better price, then Enter/Send."
 
     def _adjust_qty(self, delta: int) -> None:
         d = self.deal
@@ -347,38 +418,78 @@ class SupplyScene(GameScene):
         d["qty"] = max(self._dsupplier()["min_order"], d["qty"] + delta * step)
         self._reset_negotiation()  # new quantity = new terms
 
-    def _adjust_offer(self, delta: int) -> None:
+    def _apply_qty_offer_in_message(self, msg: str) -> None:
+        """A player can bump the order size mid-chat ("I'll take 60lb instead"),
+        not just via the qty stepper — recompute the qty-dependent ask in place
+        (same bulk-discount math as _adjust_qty) so the LLM negotiates against
+        the real order size instead of narrating a quantity that never actually
+        changes anything. Round count and chat history are left alone (unlike
+        _reset_negotiation) so this can't be abused to reset the supplier's
+        patience by re-typing a quantity every message."""
         d = self.deal
-        d["offer"] = max(0.05, round(d["offer"] + delta * OFFER_STEP, 2))
+        new_qty = neg.extract_qty_offer(msg)
+        min_qty = self._dsupplier()["min_order"]
+        if new_qty is None or new_qty < min_qty or new_qty == d["qty"]:
+            return
+        d["qty"] = new_qty
+        d["ask"] = neg.opening_ask(self._deal_terms_supplier(), self._dbase(), d["qty"])
+        d["opening_ask"] = d["ask"]
+        d["chat"].append((
+            "system",
+            f"Order size updated to {d['qty']} units — their ask is now ${d['ask']:.2f}/unit.",
+        ))
 
-    def _send_offer(self) -> None:
+    def _send_message(self) -> None:
         d = self.deal
-        res = neg.supplier_counter(
-            self._dsupplier(), self._dbase(), d["qty"], d["ask"], d["offer"], d["round"]
-        )
+        msg = d["input_text"].strip()
+        if not msg or d["sending"]:
+            return
+        d["chat"].append(("you", msg))
+        d["input_text"] = ""
+        self._apply_qty_offer_in_message(msg)
+        d["sending"] = True
+        try:
+            res = neg.get_supplier_reaction(
+                self._deal_terms_supplier(), self._dbase(), d["qty"], d["ask"], d["round"], d["history"], msg,
+                hidden_quality=d["hidden_quality"], relationship_score=self._supplier_relationship(),
+            )
+        except Exception:
+            d["chat"].append(("system", "Connection hiccup reaching the supplier — try again, or Accept the standing ask."))
+            d["sending"] = False
+            return
+        d["sending"] = False
+        d["history"].append({"role": "user", "content": msg})
+        d["history"].append({"role": "assistant", "content": res["reply"]})
+        d["chat"].append(("them", res["reply"]))
         if res["decision"] == "accept":
-            self._buy(res["price"])
+            self._buy(res["price"], event="haggle_deal")
         elif res["decision"] == "counter":
             d["ask"] = res["price"]
             d["round"] += 1
-            d["msg"] = f"They counter ${d['ask']:.2f}/unit  (round {d['round'] + 1}/{neg.MAX_ROUNDS})"
-        else:
-            d["msg"] = "Supplier walked away. Adjust quantity and try again."
+            d["msg"] = f"Their ask is now ${d['ask']:.2f}/unit  (round {d['round'] + 1}/{neg.MAX_ROUNDS})"
+        else:  # walk
+            self._record_relationship("supplier_walk")
+            d["chat"].append(("system", "They walked away. Adjust the quantity and try again."))
             self._reset_negotiation()
 
     def _accept_ask(self) -> None:
-        self._buy(round(self.deal["ask"], 2))
+        self._buy(round(self.deal["ask"], 2), event="paid_ask")
 
-    def _buy(self, unit_price: float) -> None:
+    def _buy(self, unit_price: float, event: str = "haggle_deal") -> None:
         d = self.deal
         total = round(unit_price * d["qty"], 2)
         if total > self.run.cash:
             d["msg"] = f"Can't afford ${total:.2f} (cash ${self.run.cash:.2f})"
             return
+        self._record_relationship(event, unit_price)
         self.run.cash -= total
         sup = self._dsupplier()
         ing = d["sel_ing"]
+        # The hidden per-lot condition never touches price — only shows up here, as a
+        # shortened shelf life the player only discovers once it's already spoiling.
+        # That's the payoff for skipping the probe when `hint` warned something was off.
         shelf = content.ingredients()[ing]["shelf_life_days"]
+        shelf = max(1, round(shelf * sr.quality_shelf_multiplier(d["hidden_quality"])))
         lead = sup["lead_time_days"]
         if lead <= 0:
             sl.add_stock(self.run.inventory, ing, d["qty"], shelf)
@@ -406,18 +517,19 @@ class SupplyScene(GameScene):
     def _deal_haggle_buttons(self):
         b = DEAL_BOX
         return {
-            "qty-":   pygame.Rect(b.x + 180, b.y + 134, 44, 40),
-            "qty+":   pygame.Rect(b.x + 330, b.y + 134, 44, 40),
-            "offer-": pygame.Rect(b.x + 180, b.y + 208, 44, 40),
-            "offer+": pygame.Rect(b.x + 330, b.y + 208, 44, 40),
-            "send":   pygame.Rect(b.x + 120, b.y + 298, 160, 44),
-            "accept": pygame.Rect(b.x + 300, b.y + 298, 160, 44),
-            "walk":   pygame.Rect(b.x + 120, b.y + 352, 160, 36),
+            "qty-":   pygame.Rect(b.x + 180, b.y + 90, 40, 32),
+            "qty+":   pygame.Rect(b.x + 320, b.y + 90, 40, 32),
+            "input":  pygame.Rect(b.x + 20, b.bottom - 178, b.w - 40, 32),
+            "send":   pygame.Rect(b.x + 20, b.bottom - 136, 150, 36),
+            "accept": pygame.Rect(b.x + 190, b.bottom - 136, 170, 36),
+            "walk":   pygame.Rect(b.x + 380, b.bottom - 136, 160, 36),
         }
 
     def _deal_click(self, pos) -> None:
         d = self.deal
         if self._deal_close_btn().collidepoint(pos):
+            if d["mode"] == "haggle":
+                self._record_relationship("walk_away")
             self.deal = None
             return
         if d["mode"] == "pick":
@@ -431,15 +543,12 @@ class SupplyScene(GameScene):
                 self._adjust_qty(-1)
             elif b["qty+"].collidepoint(pos):
                 self._adjust_qty(+1)
-            elif b["offer-"].collidepoint(pos):
-                self._adjust_offer(-1)
-            elif b["offer+"].collidepoint(pos):
-                self._adjust_offer(+1)
             elif b["send"].collidepoint(pos):
-                self._send_offer()
+                self._send_message()
             elif b["accept"].collidepoint(pos):
                 self._accept_ask()
             elif b["walk"].collidepoint(pos):
+                self._record_relationship("walk_away")
                 d["mode"] = "pick"
 
     # ---- loop ----
@@ -448,9 +557,20 @@ class SupplyScene(GameScene):
         if self.deal is not None:
             if ui.mouse_just_clicked(self.prev_input, input_state):
                 self._deal_click(input_state.mouse_pos)
+            if self.deal is not None and self.deal["mode"] == "haggle":
+                self._deal_type(input_state)
             return
         if ui.just_pressed(self.prev_input, input_state, pygame.K_e):
             self.want_interact = True
+
+    def _deal_type(self, input_state) -> None:
+        d = self.deal
+        if input_state.text_input:
+            d["input_text"] = (d["input_text"] + input_state.text_input)[:CHAT_INPUT_MAX]
+        if ui.just_pressed(self.prev_input, input_state, pygame.K_BACKSPACE):
+            d["input_text"] = d["input_text"][:-1]
+        if ui.just_pressed(self.prev_input, input_state, pygame.K_RETURN):
+            self._send_message()
 
     def update(self, dt: float) -> None:
         if self.deal is None:
@@ -733,14 +853,22 @@ class SupplyScene(GameScene):
         ui.text(surface, a, sup["name"], (DEAL_BOX.x + 20, DEAL_BOX.y + 14), size=22, color=ui.ACCENT)
         ui.text(surface, a, kind, (DEAL_BOX.right - 20, DEAL_BOX.y + 20), size=13,
                 color=ui.ACCENT if is_corp else ui.GOOD, center=True)
-        ui.text(surface, a, "Pick an ingredient to haggle:", (DEAL_BOX.x + 20, DEAL_BOX.y + 46),
+        rel = self._supplier_relationship()
+        ui.text(surface, a, self._relationship_text(), (DEAL_BOX.x + 20, DEAL_BOX.y + 42),
+                size=13, color=self._relationship_color(rel))
+        self._draw_relationship_meter(surface, pygame.Rect(DEAL_BOX.x + 220, DEAL_BOX.y + 44, 120, 8))
+        ui.text(surface, a, "Pick an ingredient to haggle:", (DEAL_BOX.x + 20, DEAL_BOX.y + 60),
                 size=14, color=ui.DIM)
+        level_season = self.level.get("season")
         for rect, ing in self._deal_ingredient_cells():
             data = content.ingredients()[ing]
             hov = rect.collidepoint(mp)
+            off_season = sr.is_off_season(data, level_season)
             ui.panel(surface, rect, ui.PANEL_HI if hov else ui.PANEL,
-                     border=ui.ACCENT if hov else ui.DIM)
-            ui.text(surface, a, data["name"], (rect.x + 6, rect.y + 2), size=13)
+                     border=ui.WARN if off_season else (ui.ACCENT if hov else ui.DIM))
+            label = f"{data['name']}  ⚠" if off_season else data["name"]
+            ui.text(surface, a, label, (rect.x + 6, rect.y + 2), size=13,
+                    color=ui.WARN if off_season else ui.WHITE)
             have = sl.inv_qty(self.run.inventory, ing)
             fair = neg.fair_unit_price(sup, data["base_price"], sup["min_order"])
             ui.text(surface, a, f"~${fair:.2f}  have {have}", (rect.x + 6, rect.y + 16),
@@ -751,33 +879,50 @@ class SupplyScene(GameScene):
         d = self.deal
         b = DEAL_BOX
         data = content.ingredients()[d["sel_ing"]]
-        ui.text(surface, a, f"{sup['name']} — {data['name']}", (b.x + 20, b.y + 14), size=20)
-        img = pygame.transform.smoothscale(a.image(content.asset_path(data["sprite"])), (56, 56))
-        surface.blit(img, (b.x + 30, b.y + 60))
-        ui.text(surface, a, f"base ${data['base_price']:.2f}/u", (b.x + 24, b.y + 124),
-                size=13, color=ui.DIM)
-        ui.text(surface, a, f"fair ${self._dfair():.2f}/u", (b.x + 24, b.y + 144),
-                size=13, color=ui.DIM)
-        disc = neg.bulk_discount(sup, d["qty"])
-        ui.text(surface, a, f"bulk -{int(disc * 100)}%", (b.x + 24, b.y + 164),
-                size=13, color=ui.GOOD if disc else ui.DIM)
+        title = ui.clipped_text(f"{sup['name']} — {data['name']}", a.font(20), b.w - 40)
+        ui.text(surface, a, title, (b.x + 20, b.y + 14), size=20)
+        rel = self._supplier_relationship()
+        ui.text(surface, a, self._relationship_text(), (b.right - 20, b.y + 20),
+                size=12, color=self._relationship_color(rel), center=True)
+        self._draw_relationship_meter(surface, pygame.Rect(b.right - 120, b.y + 30, 100, 6))
+        ui.wrapped_text(
+            surface, a, sup.get("persona", ""),
+            (b.x + 20, b.y + 40, b.w - 40, 42),
+            size=12, color=ui.DIM, max_lines=2,
+        )
 
         btns = self._deal_haggle_buttons()
-        ui.text(surface, a, "Quantity", (b.x + 180, b.y + 112), size=14, color=ui.DIM)
+        ui.text(surface, a, "Qty", (b.x + 20, b.y + 96), size=14, color=ui.DIM)
         ui.button(surface, a, btns["qty-"], "-", mp)
-        ui.text(surface, a, str(d["qty"]), (b.x + 277, b.y + 154), size=22, color=ui.WHITE, center=True)
+        ui.text(surface, a, str(d["qty"]), (b.x + 260, b.y + 106), size=16, color=ui.WHITE, center=True)
         ui.button(surface, a, btns["qty+"], "+", mp)
+        status = f"Ask ${d['ask']:.2f}/u   round {d['round'] + 1}/{neg.MAX_ROUNDS}"
+        status = ui.clipped_text(status, a.font(14), b.right - (b.x + 380) - 20)
+        ui.text(surface, a, status, (b.x + 380, b.y + 96), size=14, color=ui.WARN)
 
-        ui.text(surface, a, "Your offer $/unit", (b.x + 180, b.y + 186), size=14, color=ui.DIM)
-        ui.button(surface, a, btns["offer-"], "-", mp)
-        ui.text(surface, a, f"${d['offer']:.2f}", (b.x + 277, b.y + 228), size=22,
-                color=ui.ACCENT, center=True)
-        ui.button(surface, a, btns["offer+"], "+", mp)
+        self._draw_chat_log(surface, a, b)
 
-        ui.text(surface, a, f"Their ask: ${d['ask']:.2f}/u", (b.x + 24, b.y + 262),
-                size=16, color=ui.WARN)
-        ui.text(surface, a, f"Total: ${self._dtotal():.2f}", (b.x + 300, b.y + 262),
-                size=16, color=ui.WHITE)
-        ui.button(surface, a, btns["send"], "Send offer", mp)
-        ui.button(surface, a, btns["accept"], f"Accept ${d['ask']:.2f}", mp)
+        ui.panel(surface, btns["input"], ui.PANEL_HI, border=ui.ACCENT)
+        shown = d["input_text"] if not d["sending"] else "..."
+        shown = ui.clipped_text(shown, a.font(15), btns["input"].w - 16)
+        ui.text(surface, a, shown, (btns["input"].x + 8, btns["input"].y + 7), size=15, color=ui.WHITE)
+
+        ui.button(surface, a, btns["send"], "Send" if not d["sending"] else "...", mp, enabled=not d["sending"])
+        ui.button(surface, a, btns["accept"], f"Accept ${d['ask']:.2f}", mp, enabled=not d["sending"])
         ui.button(surface, a, btns["walk"], "Back", mp)
+
+    def _draw_chat_log(self, surface, a, b) -> None:
+        log_rect = pygame.Rect(b.x + 20, b.y + 130, b.w - 40, b.bottom - 180 - (b.y + 130))
+        ui.panel(surface, log_rect, ui.PANEL)
+        colors = {"you": ui.ACCENT, "them": ui.WHITE, "system": ui.WARN}
+        font = a.font(13)
+        line_h = font.get_linesize() + 3
+        capacity = max(1, min(CHAT_LOG_MAX_LINES, (log_rect.h - 16) // line_h))
+        lines = _chat_log_lines(self.deal["chat"], font, log_rect.w - 20, capacity)
+        prev_clip = surface.get_clip()
+        surface.set_clip(log_rect)
+        y = log_rect.y + 8
+        for speaker, line in lines:
+            ui.text(surface, a, line, (log_rect.x + 10, y), size=13, color=colors[speaker])
+            y += line_h
+        surface.set_clip(prev_clip)

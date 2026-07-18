@@ -163,3 +163,14 @@ def test_trafficview_scrub_while_paused_swaps_in_new_still():
     for _ in range(10):
         view.update(1 / 60)
     assert _positions(view) == after
+
+
+def test_trafficview_external_live_clock_moves_dots_and_heat_time():
+    data = _FakeData(total=100.0)
+    view = tv.TrafficView(data, day=1, seed=3)
+    before = _positions(view)
+    for i in range(30):
+        view.follow(day=1, bucket_f=10.0 + i / 30, dt=1 / 60)
+    assert _positions(view) != before
+    assert view.scrubber.bucket_f > 10.0
+    assert view.scrubber.max_f == view.scrubber.bucket_f

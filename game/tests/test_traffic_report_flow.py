@@ -79,7 +79,7 @@ def test_location_overlay_toggles_without_scene_change():
     assert len(game.scenes.stack) == 1    # toggle is not a scene transition
 
 
-def test_location_overlay_day1_empty_state_does_not_crash():
+def test_location_overlay_day1_shows_today_forecast():
     game = FakeGame()
     run = _run(day=1)                      # no prior day to show
     loc = LocationScene(game, run)
@@ -87,5 +87,60 @@ def test_location_overlay_day1_empty_state_does_not_crash():
 
     loc.handle_input(InputState(keys={pygame.K_t}))
     assert loc.traffic_on is True
-    assert loc._tv is None                 # nothing to visualize yet
+    assert loc._tv is not None             # deterministic forecast is available
     loc.render(pygame.Surface((800, 600)))  # must not raise
+
+
+def test_location_schedule_controls_wrap_and_allow_invalid_duration():
+    game = FakeGame()
+    run = _run(day=1)
+    loc = LocationScene(game, run)
+    run.work_start_min = 23 * 60 + 30
+    loc._adjust_start(30)
+    assert run.work_start_min == 0
+    run.work_duration_min = 60
+    loc._adjust_duration(-30)
+    assert run.work_duration_min == 60
+    run.work_duration_min = 600
+    loc._adjust_duration(30)
+    assert run.work_duration_min == 630
+    assert loc._shift_valid() is False
+
+
+def test_two_ended_shift_slider_supports_overnight_hours():
+    game = FakeGame()
+    run = _run(day=1)
+    run.work_start_min = 22 * 60
+    run.work_duration_min = 10 * 60
+    loc = LocationScene(game, run)
+
+    loc._set_shift_handle("shift_end", loc._shift_handle_x(4 * 60))
+    assert run.work_start_min == 22 * 60
+    assert run.work_duration_min == 6 * 60
+
+    loc._set_shift_handle("shift_start", loc._shift_handle_x(23 * 60))
+    assert run.work_start_min == 23 * 60
+    assert run.work_duration_min == 5 * 60
+
+
+def test_slider_keeps_overlong_shift_visible_but_blocks_parking():
+    game = FakeGame()
+    run = _run(day=1)
+    run.work_start_min = 8 * 60
+    run.work_duration_min = 10 * 60
+    loc = LocationScene(game, run)
+    game.scenes.push(loc)
+
+    loc._set_shift_handle("shift_end", loc._shift_handle_x(20 * 60))
+    assert run.work_duration_min == 12 * 60
+    assert loc._shift_valid() is False
+
+    cash = run.cash
+    loc._park()
+    assert game.scenes.current is loc
+    assert run.cash == cash
+    assert "Invalid shift" in loc.msg
+
+    loc._set_shift_handle("shift_end", loc._shift_handle_x(18 * 60))
+    assert run.work_duration_min == 10 * 60
+    assert loc._shift_valid() is True

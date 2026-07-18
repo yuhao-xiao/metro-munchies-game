@@ -120,3 +120,223 @@ def test_customer_ceiling_rises_with_patience_and_budget():
     high = neg.customer_ceiling(6.0, budget=8, patience_frac=1.0)
     assert high > low
     assert neg.customer_ceiling(6.0, 30, 1.0) > neg.customer_ceiling(6.0, 8, 1.0)
+
+
+# ---- LLM-voiced supplier negotiation: the deterministic safety clamp ----
+
+def test_extract_unit_offer_from_natural_language():
+    assert neg.extract_unit_offer("how about $2.30") == 2.30
+    assert neg.extract_unit_offer("ill pay you 90 cents") == 0.90
+    assert neg.extract_unit_offer("0.90 cents, final offer") == 0.90
+    assert neg.extract_unit_offer("your competitors are cheaper") is None
+
+
+def test_extract_unit_offer_ignores_comparison_prices():
+    assert neg.extract_unit_offer("your competitor is at $2.30") is None
+    assert neg.extract_unit_offer("last vendor offered $2.30") is None
+    assert neg.extract_unit_offer("last vendor offered $2.30, but I can do $2.10") == 2.10
+    assert neg.extract_unit_offer("not $2.50, I can do $2.30") == 2.30
+    assert neg.extract_unit_offer("2.30") == 2.30
+
+
+def test_extract_qty_offer_from_natural_language():
+    assert neg.extract_qty_offer("I'll take 60lb instead if you do $2.75") == 60
+    assert neg.extract_qty_offer("how about 200 units") == 200
+    assert neg.extract_qty_offer("I'll take 60 instead") == 60
+    assert neg.extract_qty_offer("bump it up to 60") == 60
+    assert neg.extract_qty_offer("bump the order to 60") == 60
+    assert neg.extract_qty_offer("make it 60") == 60
+    assert neg.extract_qty_offer("can you do $2.75 a unit") is None
+
+
+def test_clamp_rejects_a_proposal_below_floor_mid_negotiation():
+    floor = neg.price_floor(SUP, BASE, 10)
+    ask = neg.opening_ask(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=floor - 0.5, round_num=0)
+    assert res["decision"] == "counter"
+    assert res["price"] >= floor
+
+
+def test_clamp_never_counters_below_the_buyers_offer():
+    ask = 2.53
+    res = neg.clamp_supplier_offer(
+        SUP,
+        BASE,
+        10,
+        prev_ask=ask,
+        proposed_price=2.25,
+        round_num=0,
+        buyer_offer=2.30,
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+
+
+def test_clamp_keeps_supplier_counter_above_buyers_offer():
+    ask = 2.53
+    res = neg.clamp_supplier_offer(
+        SUP,
+        BASE,
+        10,
+        prev_ask=ask,
+        proposed_price=2.35,
+        round_num=0,
+        buyer_offer=2.30,
+    )
+    assert res["decision"] == "counter"
+    assert 2.30 < res["price"] <= ask
+
+
+def test_clamp_accepts_a_proposal_that_meets_or_beats_the_standing_ask():
+    ask = neg.opening_ask(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=ask + 1.0, round_num=0)
+    assert res["decision"] == "accept"
+    assert res["price"] == round(ask, 2)
+
+
+def test_clamp_walks_on_final_round_if_proposal_never_clears_floor():
+    floor = neg.price_floor(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=floor + 0.5, proposed_price=floor - 0.2, round_num=neg.MAX_ROUNDS - 1
+    )
+    assert res["decision"] == "walk"
+
+
+def test_clamp_accepts_at_clamped_price_on_final_round_when_above_floor():
+    floor = neg.price_floor(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=floor + 0.5, proposed_price=floor + 0.05, round_num=neg.MAX_ROUNDS - 1
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == round(floor + 0.05, 2)
+
+
+def test_supplier_reaction_clamps_the_llm_proposed_price(monkeypatch):
+    # get_supplier_reaction delegates dialogue to llm.supplier_reply, then must run
+    # whatever price it proposed through the same clamp as the mid-negotiation path —
+    # this stubs the network call out so the test stays fast and deterministic.
+    import llm
+
+    ask = neg.opening_ask(SUP, BASE, 10)
+    floor = neg.price_floor(SUP, BASE, 10)
+
+    monkeypatch.setattr(
+        llm, "supplier_reply",
+        lambda *a, **k: {"reply": "no can do", "proposed_price": floor - 1.0},
+    )
+    res = neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=ask, round_num=0, message_history=[], player_message="lowball offer"
+    )
+    assert res["decision"] == "counter"
+    assert res["price"] >= floor
+    assert res["reply"] == "no can do"
+
+
+def test_supplier_reaction_corrects_downward_llm_counter(monkeypatch):
+    import llm
+
+    monkeypatch.setattr(
+        llm,
+        "supplier_reply",
+        lambda *a, **k: {
+            "reply": "That's fair, but how about $2.25?",
+            "proposed_price": 2.25,
+        },
+    )
+    res = neg.get_supplier_reaction(
+        SUP,
+        BASE,
+        10,
+        prev_ask=2.53,
+        round_num=0,
+        message_history=[],
+        player_message="how about $2.30",
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+    assert "$2.30" in res["reply"]
+
+
+# ---- supplier relationship (trust) memory across days ----
+
+def test_clamp_relationship_bounds_to_0_100():
+    assert neg.clamp_relationship(-10) == 0.0
+    assert neg.clamp_relationship(150) == 100.0
+    assert neg.clamp_relationship(55) == 55
+
+
+def test_supplier_relationship_label_thresholds():
+    assert neg.supplier_relationship_label(90) == "trusted"
+    assert neg.supplier_relationship_label(65) == "friendly"
+    assert neg.supplier_relationship_label(50) == "neutral"
+    assert neg.supplier_relationship_label(25) == "strained"
+    assert neg.supplier_relationship_label(5) == "hostile"
+
+
+def test_relationship_adjusted_supplier_is_neutral_at_default_score():
+    out = neg.relationship_adjusted_supplier(SUP, neg.DEFAULT_SUPPLIER_RELATIONSHIP)
+    assert out["price_multiplier"] == SUP["price_multiplier"]
+    assert out["reliability"] == SUP["reliability"]
+
+
+def test_relationship_adjusted_supplier_rewards_a_trusted_relationship():
+    warm = neg.relationship_adjusted_supplier(SUP, 90)
+    assert warm["price_multiplier"] < SUP["price_multiplier"]
+    assert warm["reliability"] < SUP["reliability"]
+    # a trusted supplier should open lower and hold a lower floor than a cold one
+    assert neg.opening_ask(warm, BASE, 10) < neg.opening_ask(SUP, BASE, 10)
+
+
+def test_relationship_adjusted_supplier_punishes_a_hostile_relationship():
+    cold = neg.relationship_adjusted_supplier(SUP, 5)
+    assert cold["price_multiplier"] > SUP["price_multiplier"]
+    assert cold["reliability"] > SUP["reliability"]
+    assert neg.opening_ask(cold, BASE, 10) > neg.opening_ask(SUP, BASE, 10)
+
+
+def test_relationship_adjusted_supplier_defaults_score_when_none():
+    assert neg.relationship_adjusted_supplier(SUP, None) == neg.relationship_adjusted_supplier(
+        SUP, neg.DEFAULT_SUPPLIER_RELATIONSHIP
+    )
+
+
+def test_supplier_relationship_delta_rewards_paying_full_ask():
+    assert neg.supplier_relationship_delta("paid_ask") == 5.0
+
+
+def test_supplier_relationship_delta_scales_with_how_hard_the_haggle_was():
+    # a token discount is basically the same as paying full ask
+    small = neg.supplier_relationship_delta("haggle_deal", unit_price=97, opening_price=100)
+    assert small == 3.0
+    # a moderate discount is still fine, just less warmly received
+    medium = neg.supplier_relationship_delta("haggle_deal", unit_price=92, opening_price=100)
+    assert medium == 1.0
+    # squeezing a steep discount actually damages the relationship
+    steep = neg.supplier_relationship_delta("haggle_deal", unit_price=80, opening_price=100)
+    assert steep == -2.0
+
+
+def test_supplier_relationship_delta_punishes_walking_away():
+    assert neg.supplier_relationship_delta("walk_away") < 0
+    assert neg.supplier_relationship_delta("supplier_walk") < neg.supplier_relationship_delta("walk_away")
+
+
+def test_supplier_relationship_delta_unknown_event_is_neutral():
+    assert neg.supplier_relationship_delta("something_else") == 0.0
+
+
+def test_get_supplier_reaction_forwards_relationship_score_to_the_llm(monkeypatch):
+    import llm
+
+    seen = {}
+
+    def fake_supplier_reply(*args, **kwargs):
+        seen["relationship_score"] = kwargs.get("relationship_score")
+        return {"reply": "hey", "proposed_price": neg.opening_ask(SUP, BASE, 10)}
+
+    monkeypatch.setattr(llm, "supplier_reply", fake_supplier_reply)
+    neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=neg.opening_ask(SUP, BASE, 10), round_num=0,
+        message_history=[], player_message="hi", relationship_score=15.0,
+    )
+    assert seen["relationship_score"] == 15.0

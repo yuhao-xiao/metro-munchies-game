@@ -72,7 +72,7 @@ class ServiceScene(GameScene):
         self.makeable = content.recipes_for_cuisine(self.truck["cuisine"])
         self.rng = random.Random(run.seed + run.day)
         self.elapsed = 0.0
-        self.shift_len = self.level["shift_length_s"]
+        self.shift_len = traffic.real_shift_seconds(run.work_duration_min)
         self.want_interact = False
         self.cur_input = None
         self.haggle = None  # active register price negotiation, or None
@@ -81,16 +81,23 @@ class ServiceScene(GameScene):
 
         run.today = {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0}
 
-        # the parked kerb decides who shows up (its district's crowd) and how many
+        # the parked curb decides who shows up (its district's crowd) and how many
         # (foot traffic walking past it) — see traffic.spot_location
+        traffic.ensure_shift_history(run)
         self.location = traffic.spot_location(run)
 
         self._prestock_if_empty()
         self.entities: list[Entity] = []
         self._build_room()
 
+        graph = traffic.load_graph()
+        profile = traffic.shift_flow_profile(
+            run.traffic_history, graph, run.park_pos, run.day,
+            run.work_start_min, run.work_duration_min,
+        )
         self._spawns = sl.build_spawn_schedule(
-            self.level["customer_spawns"], self.location, self.rng
+            profile, self.location, self.rng, run.work_duration_min,
+            self.shift_len, self.level["walkups_per_hour"],
         )
         self._queue_slots = [(660, QUEUE_Y), (588, QUEUE_Y), (516, QUEUE_Y),
                              (444, QUEUE_Y), (372, QUEUE_Y), (300, QUEUE_Y)]
@@ -393,14 +400,14 @@ class ServiceScene(GameScene):
             return
         if ui.just_pressed(self.prev_input, input_state, pygame.K_m):
             from scenes.map_scene import MapViewScene  # live foot-traffic reference
-            # the shift IS the lunch rush, so map it across the lunch window;
-            # capping at "now" hides the parts of the day that haven't happened
-            frac = self.elapsed / max(1.0, self.shift_len)
-            span = traffic.LUNCH_END - traffic.LUNCH_START
-            b = traffic.LUNCH_START + int(min(1.0, frac) * span)
-            self.game.scenes.push(MapViewScene(self.game, self.run, bucket=b,
+            clock_day, clock_min = traffic.shift_clock(
+                self.run.day, self.run.work_start_min,
+                self.run.work_duration_min, self.elapsed,
+            )
+            b = traffic.minute_bucket(clock_min)
+            self.game.scenes.push(MapViewScene(self.game, self.run, bucket=b, day=clock_day,
                                                title="LIVE STREET TRAFFIC",
-                                               max_bucket=b))
+                                               max_bucket=b, live_service=self))
             return
         if ui.just_pressed(self.prev_input, input_state, pygame.K_e):
             self.want_interact = True
@@ -448,8 +455,16 @@ class ServiceScene(GameScene):
         self.elapsed += dt
         self.toast_t = max(0.0, self.toast_t - dt)
         if self.elapsed >= self.shift_len and not self._active_customers():
-            from scenes.day_summary_scene import DaySummaryScene
+            self._finish_shift()
 
+    def _finish_shift(self) -> None:
+        """Close any live overlay, then replace this service scene with summary."""
+        from scenes.day_summary_scene import DaySummaryScene
+
+        stack = self.game.scenes.stack
+        while stack and self.game.scenes.current is not self:
+            self.game.scenes.pop()
+        if stack and self.game.scenes.current is self:
             self.game.scenes.replace(DaySummaryScene(self.game, self.run))
 
     def _active_customers(self) -> bool:
@@ -604,11 +619,15 @@ class ServiceScene(GameScene):
     def _draw_hud(self, surface) -> None:
         a = self.game.assets
         pygame.draw.rect(surface, (18, 14, 18), (0, 540, config.SCREEN_W, 60))
-        left = max(0, int(self.shift_len - self.elapsed))
+        clock_day, clock_min = traffic.shift_clock(
+            self.run.day, self.run.work_start_min,
+            self.run.work_duration_min, self.elapsed,
+        )
         ui.text(surface, a, f"DAY {self.run.day}  {self.location['name']}"
                 + ("  [RIVAL]" if self.location.get("rival_contested") else ""),
                 (16, 550), size=18)
-        ui.text(surface, a, f"Time {left // 60}:{left % 60:02d}", (16, 574), size=16, color=ui.DIM)
+        ui.text(surface, a, f"{traffic.weekday_label(clock_day)} "
+                f"{traffic.format_clock(clock_min)}", (16, 574), size=16, color=ui.DIM)
         ui.text(surface, a, f"${self.run.cash:.2f}", (300, 550), size=22, color=ui.ACCENT)
         ui.text(surface, a, f"goal ${self.level['goal_revenue']:.0f}  day ${self.run.today['revenue']:.2f}",
                 (300, 578), size=15, color=ui.DIM)

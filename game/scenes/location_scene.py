@@ -1,10 +1,10 @@
 """Parking: drag the truck anywhere on the NYC street network and commit.
 
 There are no preset pitches — the whole street graph is parkable. Drag the truck
-marker (or click a street) and it snaps to the nearest kerb; the district you
+marker (or click a street) and it snaps to the nearest curb; the district you
 land in sets the rent and the crowd you'll serve, while the simulated foot
 traffic walking past that exact point sets your demand. Toggling foot traffic (T)
-overlays yesterday's animated heatmap so the choice is informed.
+overlays today's deterministic forecast so the choice is informed.
 """
 import pygame
 
@@ -28,16 +28,20 @@ class LocationScene(GameScene):
         self.graph = traffic.load_graph()
         self.hoods = hoods.all_hoods()
         self.map_img = mv.load_map(game.assets)
+        truck_path = content.trucks()[run.truck_id]["sprite"]
+        self.truck_map_img = pygame.transform.smoothscale(
+            game.assets.image(content.asset_path(truck_path)), (48, 32)
+        )
         self.cam = mv.Camera(MAP_VP, mv.world_size())
         self.cam.focus(self._street_bbox())
         # the spot being considered: start from where we're parked, else a
-        # sensible default kerb near the middle of the network
+        # sensible default curb near the middle of the network
         self.spot = run.park_pos or self._default_spot()
         self.msg = "Drag the truck onto any street, then Park."
         self.traffic_on = False
         self.show_hoods = True
         self._tv = None                 # TrafficView, built lazily on first toggle
-        self._view_day = run.day - 1     # yesterday — today hasn't happened yet
+        self._view_day = run.day         # today's deterministic forecast
         self._drag = None
         self.t = 0.0
         self._stats = None
@@ -56,8 +60,11 @@ class LocationScene(GameScene):
         return p
 
     def _refresh_stats(self):
+        traffic.ensure_shift_history(self.run)
         self._stats = traffic.spot_stats(self.run.traffic_history, self.graph,
-                                         self.spot, self._view_day)
+                                         self.spot, self.run.day,
+                                         self.run.work_start_min,
+                                         self.run.work_duration_min)
 
     def _hood(self):
         return hoods.hood_of(self.spot)
@@ -71,6 +78,9 @@ class LocationScene(GameScene):
     def _cost(self):
         return self._rent() + self._move_cost()
 
+    def _shift_valid(self):
+        return 60 <= self.run.work_duration_min <= traffic.MAX_WORK_MIN
+
     def _spot_screen(self):
         return self.cam.world_to_screen(*self.spot)
 
@@ -79,6 +89,13 @@ class LocationScene(GameScene):
 
     def _traffic_button(self):
         return pygame.Rect(config.SCREEN_W - 168, 20, 150, 26)
+
+    def _shift_track_rect(self):
+        return pygame.Rect(560, 140, 218, 8)
+
+    def _shift_handle_x(self, minute):
+        tr = self._shift_track_rect()
+        return int(round(tr.x + (minute % 1440) / 1440 * tr.w))
 
     def _zoom_btn(self, plus):
         x = MAP_VP[0] + MAP_VP[2] - 34
@@ -89,7 +106,9 @@ class LocationScene(GameScene):
 
     def _on_truck(self, pos):
         sx, sy = self._spot_screen()
-        return (pos[0] - sx) ** 2 + (pos[1] - sy) ** 2 <= 18 ** 2
+        sprite = self.truck_map_img.get_rect(midbottom=(int(sx), int(sy) - 10))
+        return sprite.inflate(12, 12).collidepoint(pos) or \
+            (pos[0] - sx) ** 2 + (pos[1] - sy) ** 2 <= 18 ** 2
 
     # ---- input ----
     def on_input(self, input_state):
@@ -120,6 +139,13 @@ class LocationScene(GameScene):
         if press:
             if self._traffic_button().collidepoint(cur.mouse_pos):
                 self._toggle_traffic()
+            elif self._shift_track_rect().inflate(14, 24).collidepoint(cur.mouse_pos):
+                sx = self._shift_handle_x(self.run.work_start_min)
+                end = (self.run.work_start_min + self.run.work_duration_min) % 1440
+                ex = self._shift_handle_x(end)
+                self._drag = "shift_start" if abs(cur.mouse_pos[0] - sx) <= \
+                    abs(cur.mouse_pos[0] - ex) else "shift_end"
+                self._set_shift_handle(self._drag, cur.mouse_pos[0])
             elif self._zoom_btn(True).collidepoint(cur.mouse_pos):
                 self.cam.zoom_by(1.3)
             elif self._zoom_btn(False).collidepoint(cur.mouse_pos):
@@ -136,6 +162,8 @@ class LocationScene(GameScene):
                 self._drag = {"last": cur.mouse_pos, "moved": 0, "start": cur.mouse_pos}
         elif left and self._drag == "track":
             self._seek(cur.mouse_pos[0])
+        elif left and self._drag in ("shift_start", "shift_end"):
+            self._set_shift_handle(self._drag, cur.mouse_pos[0])
         elif left and self._drag == "truck":
             self._place(cur.mouse_pos)
         elif left and isinstance(self._drag, dict):
@@ -164,16 +192,58 @@ class LocationScene(GameScene):
         tr = self._track_rect()
         self._tv.scrubber.seek_frac((mx - tr.x) / tr.w)
 
+    def _adjust_start(self, delta):
+        self.run.work_start_min = (self.run.work_start_min + delta) % (24 * 60)
+        self._refresh_stats()
+        if self._tv is not None:
+            self._tv.scrubber.bucket_f = float(traffic.minute_bucket(self.run.work_start_min))
+
+    def _adjust_duration(self, delta):
+        self.run.work_duration_min = max(
+            60, min(24 * 60, self.run.work_duration_min + delta)
+        )
+        self._refresh_stats()
+
+    def _set_shift_handle(self, handle, mouse_x):
+        """Move one end of the 24-hour range, snapped to 30-minute increments."""
+        tr = self._shift_track_rect()
+        frac = max(0.0, min(1.0, (mouse_x - tr.x) / tr.w))
+        minute = (int(round(frac * 48)) % 48) * 30
+        start = self.run.work_start_min
+        end = (start + self.run.work_duration_min) % 1440
+        if handle == "shift_start":
+            duration = (end - minute) % 1440 or 1440
+            duration = max(60, min(1440, duration))
+            new_start = (end - duration) % 1440
+            changed = new_start != start or duration != self.run.work_duration_min
+            self.run.work_start_min = new_start
+            self.run.work_duration_min = duration
+        else:
+            duration = (minute - start) % 1440 or 1440
+            duration = max(60, min(1440, duration))
+            changed = duration != self.run.work_duration_min
+            self.run.work_duration_min = duration
+        if not changed:
+            return
+        self._refresh_stats()
+        if self._tv is not None:
+            self._tv.scrubber.bucket_f = float(traffic.minute_bucket(
+                self.run.work_start_min
+            ))
+
     def _toggle_traffic(self):
         self.traffic_on = not self.traffic_on
         if self.traffic_on and self._tv is None:
             data = tv.data_from_run(self.run)
             if self._view_day in data.history:
                 self._tv = tv.TrafficView(data, self._view_day, seed=self.run.seed)
+                self._tv.scrubber.bucket_f = float(
+                    traffic.minute_bucket(self.run.work_start_min)
+                )
         if self.traffic_on and self._tv is None:
             self.msg = "No traffic observed yet — check back after your first day."
         elif self.traffic_on:
-            self.msg = f"Foot traffic — {traffic.weekday_label(self._view_day)}. SPACE pauses."
+            self.msg = f"Traffic forecast - {traffic.weekday_label(self._view_day)}. SPACE pauses."
         else:
             self.msg = "Drag the truck onto any street, then Park."
 
@@ -183,6 +253,9 @@ class LocationScene(GameScene):
             self._tv.update(dt)
 
     def _park(self):
+        if not self._shift_valid():
+            self.msg = "Invalid shift - choose 10 hours or less."
+            return
         cost = self._cost()
         if cost > self.run.cash:
             self.msg = f"Not enough cash for rent/move (${cost:.2f})"
@@ -257,9 +330,8 @@ class LocationScene(GameScene):
         contested = self._stats and self._stats["contested"]
         tv.draw_spot_pin(surface, a, hoods.describe(self.spot), (sx, sy), self.t,
                          selected=True, contested=bool(contested), label=True)
-        ti = a.image(content.asset_path("assets/images/ui/truck_icon.png"))
-        surface.blit(pygame.transform.smoothscale(ti, (24, 24)),
-                     (int(sx) - 12, int(sy) - 36))
+        surface.blit(self.truck_map_img,
+                     self.truck_map_img.get_rect(midbottom=(int(sx), int(sy) - 10)))
 
     def _draw_zoom(self, surface, mp):
         a = self.game.assets
@@ -286,61 +358,85 @@ class LocationScene(GameScene):
         ui.panel(surface, box, ui.PANEL, border=ui.DIM)
         x = box.x + 16
         ui.text(surface, a, hood["name"], (x, box.y + 12), size=18, color=ui.ACCENT)
-        ui.text(surface, a, f"kerb at {int(self.spot[0])}, {int(self.spot[1])}",
-                (x, box.y + 38), size=12, color=ui.DIM)
+        ui.text(surface, a, traffic.shift_label(
+            self.run.day, self.run.work_start_min, self.run.work_duration_min),
+            (x, box.y + 39), size=11, color=ui.WHITE)
+
+        end = (self.run.work_start_min + self.run.work_duration_min) % 1440
+        ui.text(surface, a, f"OPEN {traffic.format_clock(self.run.work_start_min)}",
+                (x, box.y + 61), size=11, color=ui.ACCENT)
+        close_img = a.font(11).render(
+            f"CLOSE {traffic.format_clock(end)}", True, ui.WHITE
+        )
+        surface.blit(close_img, close_img.get_rect(topright=(box.right - 16, box.y + 61)))
+        tr = self._shift_track_rect()
+        shift_valid = self._shift_valid()
+        shift_color = ui.ACCENT if shift_valid else ui.BAD
+        pygame.draw.rect(surface, ui.PANEL_HI, tr, border_radius=4)
+        sx, ex = self._shift_handle_x(self.run.work_start_min), self._shift_handle_x(end)
+        if self.run.work_duration_min >= 1440:
+            pygame.draw.rect(surface, shift_color, tr, border_radius=4)
+        elif ex >= sx:
+            pygame.draw.rect(surface, shift_color, (sx, tr.y, max(1, ex - sx), tr.h),
+                             border_radius=4)
+        else:
+            pygame.draw.rect(surface, shift_color, (sx, tr.y, tr.right - sx, tr.h),
+                             border_radius=4)
+            pygame.draw.rect(surface, shift_color, (tr.x, tr.y, max(1, ex - tr.x), tr.h),
+                             border_radius=4)
+        pygame.draw.circle(surface, shift_color, (sx, tr.centery), 7)
+        pygame.draw.circle(surface, ui.WHITE, (ex, tr.centery), 7)
+        for hour, label in ((0, "12a"), (6, "6a"), (12, "12p"), (18, "6p"), (24, "12a")):
+            tx = int(tr.x + hour / 24 * tr.w)
+            ui.text(surface, a, label, (tx, tr.bottom + 5), size=9, color=ui.DIM,
+                    center=True)
+        hours = self.run.work_duration_min / 60
+        shift_hint = (f"drag either end  |  {hours:g}h shift (max 10h)"
+                      if shift_valid else
+                      f"INVALID: {hours:g}h selected - maximum is 10h")
+        ui.text(surface, a, shift_hint, (box.centerx, box.y + 108), size=10,
+                color=ui.DIM if shift_valid else ui.BAD, center=True)
 
         # district character
-        ui.text(surface, a, "Crowd here:", (x, box.y + 64), size=14, color=ui.DIM)
+        ui.text(surface, a, "Crowd here:", (x, box.y + 132), size=13, color=ui.DIM)
         top = sorted(hood["crowd"].items(), key=lambda kv: -kv[1])[:3]
         for i, (arch, _) in enumerate(top):
             nm = content.customers()[arch]["name"]
-            ui.text(surface, a, f"- {nm}", (x + 8, box.y + 84 + i * 18), size=13)
+            ui.text(surface, a, f"- {nm}", (x + 8, box.y + 151 + i * 17), size=12)
 
         dm = st.get("demand", 1.0)
         dcol = ui.GOOD if dm >= 1.1 else ui.WARN if dm >= 0.95 else ui.BAD
-        has_data = self._view_day in self.run.traffic_history
-        ui.text(surface, a, f"{'Demand' if has_data else 'Base demand'} x{dm:.2f}",
-                (x, box.y + 146), size=15, color=dcol)
+        has_data = self.run.day in self.run.traffic_history
+        ui.text(surface, a, f"Shift demand x{dm:.2f}",
+                (x, box.y + 207), size=15, color=dcol)
         if st.get("contested"):
-            ui.text(surface, a, "Prime kerb — rivals compete here", (x, box.y + 168),
+            ui.text(surface, a, "Prime curb - rivals compete here", (x, box.y + 228),
                     size=12, color=ui.BAD)
 
-        # how this exact kerb compares to a decent pitch
+        # how this exact curb compares to a typical pitch
         if has_data:
             ratio = st.get("ratio", 1.0)
-            ui.text(surface, a, "Passing trade", (x, box.y + 194), size=14, color=ui.DIM)
-            ui.bar(surface, (x, box.y + 214, 200, 10), min(1.0, ratio / 2.0),
+            ui.text(surface, a, "Customer interest", (x, box.y + 251),
+                    size=13, color=ui.DIM)
+            ui.bar(surface, (x, box.y + 271, 200, 9), min(1.0, ratio / 2.0),
                    color=ui.GOOD if ratio >= 1 else ui.WARN)
-            ui.text(surface, a, f"{ratio:.2f}x a decent pitch", (x, box.y + 230),
+            ui.text(surface, a, f"{ratio:.2f}x a typical curb", (x, box.y + 286),
                     size=12, color=ui.DIM)
 
-        ui.text_block(surface, a, hood["blurb"], (x, box.y + 252), size=11,
+        ui.text_block(surface, a, hood["blurb"], (x, box.y + 310), size=11,
                       color=ui.DIM, max_w=box.w - 32)
 
         forecast = traffic.weather_for_day(self.run.day, self.run.seed)
-        ui.text(surface, a, f"Forecast: {forecast}", (x, box.y + 300), size=13, color=ui.DIM)
-        ui.text(surface, a, f"Rent ${hood['rent']:.0f}/day", (x, box.y + 322), size=14)
+        ui.text(surface, a, f"Forecast: {forecast}", (x, box.y + 360), size=13, color=ui.DIM)
+        ui.text(surface, a, f"Rent ${hood['rent']:.0f}/day", (x, box.y + 382), size=14)
         mc = self._move_cost()
         if mc > 0:
-            ui.text(surface, a, f"Drive here ${mc:.0f}", (x, box.y + 342), size=14,
+            ui.text(surface, a, f"Drive here ${mc:.0f}", (x, box.y + 402), size=14,
                     color=ui.WARN)
 
-        series = [f for _, f in traffic.spot_trend(self.run.traffic_history, self.graph,
-                                                   self.spot, days=7,
-                                                   end_day=self._view_day)]
-        ui.text(surface, a, "Foot traffic here (7d)", (x, box.y + 372), size=13, color=ui.DIM)
-        if len(series) >= 2:
-            ui.sparkline(surface, (x, box.y + 392, 126, 26), series, color=ui.ACCENT)
-            avg = sum(series) / len(series)
-            delta = (series[-1] / avg - 1) * 100 if avg else 0.0
-            ui.text(surface, a, f"{delta:+.0f}%", (x + 138, box.y + 398), size=15,
-                    color=ui.GOOD if delta >= 0 else ui.BAD)
-        elif series:
-            ui.text(surface, a, "need another day", (x, box.y + 394), size=12, color=ui.DIM)
-        else:
-            ui.text(surface, a, "no data yet (day 1)", (x, box.y + 394), size=12, color=ui.DIM)
-
         cost = self._cost()
-        can = cost <= self.run.cash
-        label = ("Park here" if self.run.park_pos is None else "Move & park") + f"  ${cost:.0f}"
+        can = cost <= self.run.cash and shift_valid
+        label = ("Fix shift (max 10h)" if not shift_valid else
+                 ("Park here" if self.run.park_pos is None else "Move & park")
+                 + f"  ${cost:.0f}")
         ui.button(surface, a, self._park_button(), label, mp, enabled=can)

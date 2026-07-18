@@ -11,6 +11,7 @@ class InputState:
     mouse_pos: tuple = (0, 0)
     mouse_pressed: tuple = (False, False, False)
     wheel: int = 0  # mouse-wheel delta for this frame (set by the loop, not poll)
+    text_input: str = ""  # typed unicode text this frame, from TEXTINPUT events (set by the loop, not poll)
 
     @staticmethod
     def poll() -> "InputState":

@@ -52,8 +52,13 @@ def suppliers() -> dict:
 
 
 def traffic_map() -> dict:
-    """The NYC street graph (nodes, edges, zone profiles) the traffic sim walks."""
+    """The NYC street graph the traffic simulation walks."""
     return _load("traffic_map")
+
+
+def traffic_profiles() -> dict:
+    """Data-calibrated hourly and weekly pedestrian activity curves."""
+    return _load("traffic_profiles")
 
 
 def neighborhoods() -> dict:

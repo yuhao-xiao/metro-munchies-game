@@ -128,14 +128,22 @@ def test_live_map_only_shows_traffic_up_to_now():
     sc = live.view.scrubber
     now = sc.max_f
     assert now is not None and sc.bucket_f == now   # opens at "now"
+    clock_day, clock_min = traffic.shift_clock(
+        run.day, run.work_start_min, run.work_duration_min, svc.elapsed
+    )
+    assert live.day == clock_day
+    assert now == traffic.minute_bucket(clock_min)
 
-    sc.seek_frac(1.0)                        # dragging into the future is clamped
-    assert sc.bucket_f == now
-    sc.bucket_f = max(0.0, now - 1.0)        # replay the recent past...
-    sc.playing = True
-    for _ in range(240):
+    elapsed = svc.elapsed
+    for _ in range(60):
         live.update(1 / 60)
-    assert sc.bucket_f == now and sc.playing is False  # ...and hold at "now"
+    assert svc.elapsed > elapsed                 # service does not pause under map
+    _, current_min = traffic.shift_clock(
+        run.day, run.work_start_min, run.work_duration_min, svc.elapsed
+    )
+    assert sc.bucket_f == current_min / traffic.BUCKET_MIN
+    assert sc.max_f == sc.bucket_f
+    assert sc.playing is False
 
 
 def test_live_map_reopens_after_closing():
@@ -158,3 +166,25 @@ def test_live_map_reopens_after_closing():
         live.handle_input(InputState(keys={pygame.K_m}))     # close
         assert game.scenes.current is svc
         svc.handle_input(InputState())                       # release before next press
+
+
+def test_shift_can_finish_while_live_map_is_open():
+    from scenes.day_summary_scene import DaySummaryScene
+    from scenes.service_scene import ServiceScene
+
+    traffic.reset_caches()
+    run = RunState(day=1, seed=1234)
+    traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
+    game = FakeGame()
+    svc = ServiceScene(game, run)
+    game.scenes.push(svc)
+    svc.handle_input(InputState(keys={pygame.K_m}))
+    live = game.scenes.current
+
+    svc._spawns = []
+    svc.elapsed = svc.shift_len
+    live.update(1 / 60)
+
+    assert len(game.scenes.stack) == 1
+    assert isinstance(game.scenes.current, DaySummaryScene)
