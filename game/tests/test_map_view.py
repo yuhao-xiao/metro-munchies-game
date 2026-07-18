@@ -86,8 +86,9 @@ def test_service_scene_m_key_opens_live_map():
     from scenes.service_scene import ServiceScene
 
     traffic.reset_caches()
-    run = RunState(day=1, seed=1234, location_id="midtown_plaza")
+    run = RunState(day=1, seed=1234)
     traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
     game = FakeGame()
     svc = ServiceScene(game, run)
     game.scenes.push(svc)
@@ -113,8 +114,9 @@ def test_live_map_only_shows_traffic_up_to_now():
     from scenes.service_scene import ServiceScene
 
     traffic.reset_caches()
-    run = RunState(day=1, seed=1234, location_id="midtown_plaza")
+    run = RunState(day=1, seed=1234)
     traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
     game = FakeGame()
     svc = ServiceScene(game, run)
     game.scenes.push(svc)
@@ -141,8 +143,9 @@ def test_live_map_reopens_after_closing():
     from scenes.service_scene import ServiceScene
 
     traffic.reset_caches()
-    run = RunState(day=1, seed=1234, location_id="midtown_plaza")
+    run = RunState(day=1, seed=1234)
     traffic.ensure_history(run)
+    run.park_pos = traffic.snap_to_street(traffic.load_graph(), (490, 388))[0]
     game = FakeGame()
     svc = ServiceScene(game, run)
     game.scenes.push(svc)

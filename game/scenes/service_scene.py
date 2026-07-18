@@ -78,10 +78,9 @@ class ServiceScene(GameScene):
 
         run.today = {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0}
 
-        locs = content.locations()
-        self.location = locs.get(run.location_id) or next(iter(locs.values()))
-        # historically busier spots draw more customers (traffic-derived demand)
-        self.location = traffic.apply_demand(self.location, run)
+        # the parked kerb decides who shows up (its district's crowd) and how many
+        # (foot traffic walking past it) — see traffic.spot_location
+        self.location = traffic.spot_location(run)
 
         self._prestock_if_empty()
         self.entities: list[Entity] = []

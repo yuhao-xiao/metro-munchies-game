@@ -30,6 +30,7 @@ import random
 from dataclasses import dataclass
 
 import content
+import hoods
 from state import DayTraffic
 
 # ---- time grid ----
@@ -51,6 +52,8 @@ KEEP_DAYS = 10
 # ---- demand coupling ----
 DEMAND_RECENCY = (0.6, 0.25, 0.15)  # weights for (today, yesterday, 2 days ago)
 DEMAND_LO, DEMAND_HI = 0.80, 1.40
+CONTESTED_RATIO = 1.45  # prime kerbs draw rival trucks that split the queue
+SPOT_RADIUS = 70.0      # how far a spot "reaches" for passing foot traffic
 
 _INF = float("inf")
 
@@ -65,12 +68,12 @@ class TrafficGraph:
     edges: list             # idx -> (ai, bi) with ai < bi
     lengths: list           # idx -> polyline pixel length
     minutes: list           # idx -> walk minutes (length / walk_px_per_min)
-    polylines: list         # idx -> [(x, y), ...] for drawing
+    polylines: list         # idx -> [(x, y), ...] street-following geometry
+    cumlens: list           # idx -> cumulative lengths along the polyline
     adj: list               # node idx -> [(neighbor idx, edge idx)]
     sources: list           # subway + bus + gate node indices
     zones: list             # zone node indices
-    location_anchor: dict   # loc_id -> node idx
-    location_edges: dict    # loc_id -> [edge idx] (the spot's neighbourhood)
+    hood_edges: dict        # neighborhood id -> [edge idx] (edges in that district)
 
 
 _graph: TrafficGraph | None = None
@@ -82,12 +85,110 @@ def reset_caches() -> None:
     global _graph
     _graph = None
     _routes.clear()
+    _ref_cache.clear()
+
+
+# --------------------------------------------------------------------------- #
+# Street geometry: snapping a free-form parking spot onto the network
+# --------------------------------------------------------------------------- #
+def _point_on(line, cum, dist):
+    """Point at `dist` along a polyline."""
+    dist = max(0.0, min(cum[-1], dist))
+    for i in range(1, len(cum)):
+        if dist <= cum[i]:
+            seg = cum[i] - cum[i - 1] or 1.0
+            t = (dist - cum[i - 1]) / seg
+            ax, ay = line[i - 1]
+            bx, by = line[i]
+            return (ax + (bx - ax) * t, ay + (by - ay) * t)
+    return line[-1]
+
+
+def _dist_to_edge(line, pos):
+    """(distance, closest_point) from a world point to a polyline."""
+    px, py = pos
+    best = (_INF, line[0])
+    for i in range(len(line) - 1):
+        ax, ay = line[i]
+        bx, by = line[i + 1]
+        dx, dy = bx - ax, by - ay
+        den = dx * dx + dy * dy
+        t = 0.0 if den == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / den))
+        cx, cy = ax + dx * t, ay + dy * t
+        d = math.hypot(px - cx, py - cy)
+        if d < best[0]:
+            best = (d, (cx, cy))
+    return best
+
+
+def snap_to_street(graph: TrafficGraph, pos):
+    """Nearest point on the street network -> (world_pos, edge_idx, distance).
+
+    This is what makes free-form parking feel solid: the player drags anywhere
+    and the truck sticks to the kerb of the closest street.
+    """
+    best = (_INF, None, None)
+    for ei, line in enumerate(graph.polylines):
+        d, p = _dist_to_edge(line, pos)
+        if d < best[0]:
+            best = (d, p, ei)
+    return best[1], best[2], best[0]
+
+
+def foot_at(day_traffic: DayTraffic, graph: TrafficGraph, pos, radius: float = 70.0) -> dict:
+    """Foot traffic passing near a world point: {'total','window','by_bucket'}.
+
+    Each street within `radius` contributes its flow, weighted down with
+    distance — so a spot's worth is the crowd that actually walks past it.
+    """
+    by_bucket = [0.0] * NUM_BUCKETS
+    for ei, line in enumerate(graph.polylines):
+        d, _ = _dist_to_edge(line, pos)
+        if d >= radius:
+            continue
+        w = 1.0 - d / radius
+        for b in range(NUM_BUCKETS):
+            f = day_traffic.flows[b][ei]
+            by_bucket[b] += (f[0] + f[1]) * w
+    by_bucket = [round(v, 2) for v in by_bucket]
+    return {"total": round(sum(by_bucket), 2),
+            "window": round(sum(by_bucket[LUNCH_START:LUNCH_END]), 2),
+            "by_bucket": by_bucket}
+
+
+def hood_foot(day_traffic, graph: TrafficGraph) -> dict:
+    """Per-district totals, used by the end-of-day trends."""
+    out = {}
+    for h, eids in graph.hood_edges.items():
+        by_bucket = [round(sum(day_traffic.flows[b][ei][0] + day_traffic.flows[b][ei][1]
+                               for ei in eids), 2) for b in range(NUM_BUCKETS)]
+        out[h] = {"total": round(sum(by_bucket), 2),
+                  "window": round(sum(by_bucket[LUNCH_START:LUNCH_END]), 2),
+                  "by_bucket": by_bucket}
+    return out
+
+
+_ref_cache: dict = {}
+
+
+def spot_reference(day_traffic: DayTraffic, graph: TrafficGraph) -> float:
+    """Benchmark 'decent pitch' foot traffic for a day: the 70th percentile of
+    what you'd get standing at each intersection. Demand is judged against this,
+    so the scale holds no matter where the player parks."""
+    key = (id(day_traffic), day_traffic.day)
+    if key in _ref_cache:
+        return _ref_cache[key]
+    vals = sorted(foot_at(day_traffic, graph, p)["window"] for p in graph.pos)
+    ref = vals[int(len(vals) * 0.7)] if vals else 1.0
+    ref = max(1.0, ref)
+    _ref_cache[key] = ref
+    return ref
 
 
 # --------------------------------------------------------------------------- #
 # Graph loading + validation
 # --------------------------------------------------------------------------- #
-def validate_graph(raw: dict, locations: dict) -> list[str]:
+def validate_graph(raw: dict) -> list[str]:
     """Return a list of human-readable problems; empty list means valid.
 
     Kept separate from load_graph so content tests can assert on it directly.
@@ -114,18 +215,6 @@ def validate_graph(raw: dict, locations: dict) -> list[str]:
         if rec.get("kind") == "zone" and rec.get("zone") not in profiles:
             problems.append(f"zone {nid} has unknown profile {rec.get('zone')}")
 
-    anchors = raw.get("location_anchors", {})
-    for lid, loc in locations.items():
-        anchor = anchors.get(lid)
-        if anchor is None:
-            problems.append(f"location {lid} has no traffic anchor")
-        elif anchor not in nodes:
-            problems.append(f"location {lid} anchor {anchor} is not a node")
-        elif list(nodes[anchor]["pos"]) != list(loc["map_pos"]):
-            problems.append(
-                f"anchor {anchor} pos {nodes[anchor]['pos']} != {lid} map_pos {loc['map_pos']}"
-            )
-
     return problems
 
 
@@ -136,8 +225,7 @@ def load_graph() -> TrafficGraph:
         return _graph
 
     raw = content.traffic_map()
-    locations = content.locations()
-    problems = validate_graph(raw, locations)
+    problems = validate_graph(raw)
     if problems:
         raise ValueError("traffic_map.json invalid:\n  " + "\n  ".join(problems))
 
@@ -148,17 +236,24 @@ def load_graph() -> TrafficGraph:
     kinds = [nodes[nid]["kind"] for nid in node_ids]
     walk_ppm = raw["meta"]["walk_px_per_min"]
 
-    edges, lengths, minutes, polylines = [], [], [], []
+    edges, lengths, minutes, polylines, cumlens = [], [], [], [], []
     for e in raw["edges"]:
         ai, bi = node_index[e["a"]], node_index[e["b"]]
+        line = [pos[ai], *[tuple(p) for p in e.get("via", [])], pos[bi]]
         if ai > bi:
             ai, bi = bi, ai
-        line = [pos[ai], *[tuple(p) for p in e.get("via", [])], pos[bi]]
-        length = sum(math.dist(line[i], line[i + 1]) for i in range(len(line) - 1))
+            # Edge indices are canonicalized for stable traversal, so keep the
+            # geometry in that same direction. Otherwise a->b `via` points get
+            # joined to b->a endpoints and draw as impossible block-spanning loops.
+            line.reverse()
+        cl = [0.0]
+        for i in range(len(line) - 1):
+            cl.append(cl[-1] + math.dist(line[i], line[i + 1]))
         edges.append((ai, bi))
         polylines.append(line)
-        lengths.append(length)
-        minutes.append(max(0.5, length / walk_ppm))
+        cumlens.append(cl)
+        lengths.append(cl[-1])
+        minutes.append(max(0.5, cl[-1] / walk_ppm))
 
     adj: list = [[] for _ in node_ids]
     for ei, (ai, bi) in enumerate(edges):
@@ -168,27 +263,21 @@ def load_graph() -> TrafficGraph:
     sources = [i for i, k in enumerate(kinds) if k in ("subway", "bus", "gate")]
     zones = [i for i, k in enumerate(kinds) if k == "zone"]
 
-    location_anchor = {lid: node_index[a] for lid, a in raw["location_anchors"].items()}
-    location_edges: dict = {}
-    for lid, anchor in location_anchor.items():
-        ax, ay = pos[anchor]
-        near = []
-        for ei, line in enumerate(polylines):
-            ai, bi = edges[ei]
-            if ai == anchor or bi == anchor:
-                near.append(ei)
-                continue
-            mx = sum(p[0] for p in line) / len(line)
-            my = sum(p[1] for p in line) / len(line)
-            if math.hypot(mx - ax, my - ay) <= 70:
-                near.append(ei)
-        location_edges[lid] = sorted(set(near))
+    # An edge supplies every district it reaches, not only the one containing
+    # its midpoint. This preserves traffic for compact districts such as Central
+    # Park, whose road links begin in the district and then immediately leave it.
+    hood_edges: dict = {h: [] for h in hoods.all_hoods()}
+    for ei, cl in enumerate(cumlens):
+        mid = _point_on(polylines[ei], cl, cl[-1] / 2)
+        reached = {hoods.hood_at(polylines[ei][0]), hoods.hood_at(mid),
+                   hoods.hood_at(polylines[ei][-1])}
+        for hood in reached:
+            hood_edges[hood].append(ei)
 
     _graph = TrafficGraph(
         node_ids=node_ids, node_index=node_index, nodes=nodes, pos=pos, kinds=kinds,
-        edges=edges, lengths=lengths, minutes=minutes, polylines=polylines, adj=adj,
-        sources=sources, zones=zones, location_anchor=location_anchor,
-        location_edges=location_edges,
+        edges=edges, lengths=lengths, minutes=minutes, polylines=polylines,
+        cumlens=cumlens, adj=adj, sources=sources, zones=zones, hood_edges=hood_edges,
     )
     return _graph
 
@@ -493,24 +582,14 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
                 for v in range(K_VARIANTS):
                     walk(o, s, cnt * VARIANT_SPLIT[v], b, v)
 
-    # --- per-location foot-traffic summary ---
-    location_foot = {}
-    for lid, eids in graph.location_edges.items():
-        by_bucket = [round(sum(flows[b][ei][0] + flows[b][ei][1] for ei in eids), 2)
-                     for b in range(NUM_BUCKETS)]
-        location_foot[lid] = {
-            "total": round(sum(by_bucket), 2),
-            "window": round(sum(by_bucket[LUNCH_START:LUNCH_END]), 2),
-            "by_bucket": by_bucket,
-        }
-
     for b in range(NUM_BUCKETS):
         for f in flows[b]:
             f[0] = round(f[0], 2)
             f[1] = round(f[1], 2)
 
-    return DayTraffic(day=day, weather=weather, events=events,
-                      flows=flows, location_foot=location_foot)
+    dt = DayTraffic(day=day, weather=weather, events=events, flows=flows, hood_foot={})
+    dt.hood_foot = hood_foot(dt, graph)   # per-district summary for the trends
+    return dt
 
 
 # --------------------------------------------------------------------------- #
@@ -532,47 +611,48 @@ def ensure_history(run) -> None:
         del run.traffic_history[d]
 
 
-def effective_demand_multiplier(history: dict, locations: dict,
-                                location_id: str, day: int) -> float:
-    """Blend the location's static demand_multiplier with how its recent
-    lunch-window foot traffic compares to the other spots. Anchored so an
-    average-traffic spot returns exactly its static value, and clamped so no
-    spot swings wildly. Empty history -> static value unchanged.
+def spot_stats(history: dict, graph: TrafficGraph, pos, day: int) -> dict:
+    """How good is this kerb? {'foot','ref','ratio','demand','contested'}.
+
+    `foot` is recent lunch-window traffic walking past the spot, `ref` the same
+    day's benchmark pitch, and `demand` the district's base character scaled by
+    how the spot compares. A spot well above the benchmark draws rival trucks.
     """
-    static_dm = locations.get(location_id, {}).get("demand_multiplier", 1.0)
-    if not history or location_id not in locations:
-        return static_dm
-
-    def recent(lid: str):
-        num = den = 0.0
-        for w, d in zip(DEMAND_RECENCY, (day, day - 1, day - 2)):
-            dt = history.get(d)
-            if dt and lid in dt.location_foot:
-                num += w * dt.location_foot[lid]["window"]
-                den += w
-        return num / den if den else None
-
-    r_self = recent(location_id)
-    if r_self is None:
-        return static_dm
-    peers = [v for v in (recent(lid) for lid in locations) if v is not None]
-    mean = sum(peers) / len(peers) if peers else r_self
-    ratio = r_self / mean if mean > 0 else 1.0
-    eff = static_dm * (0.75 + 0.25 * ratio)
-    return max(DEMAND_LO, min(DEMAND_HI, eff))
+    base = hoods.hood_of(pos).get("demand_base", 1.0)
+    num = den = rnum = 0.0
+    for w, d in zip(DEMAND_RECENCY, (day, day - 1, day - 2)):
+        dt = history.get(d)
+        if not dt:
+            continue
+        num += w * foot_at(dt, graph, pos)["window"]
+        rnum += w * spot_reference(dt, graph)
+        den += w
+    if den <= 0:
+        return {"foot": 0.0, "ref": 0.0, "ratio": 1.0,
+                "demand": max(DEMAND_LO, min(DEMAND_HI, base)), "contested": False}
+    foot, ref = num / den, max(1.0, rnum / den)
+    ratio = foot / ref
+    demand = max(DEMAND_LO, min(DEMAND_HI, base * (0.75 + 0.25 * ratio)))
+    return {"foot": foot, "ref": ref, "ratio": ratio, "demand": demand,
+            "contested": ratio >= CONTESTED_RATIO}
 
 
-def apply_demand(location: dict, run) -> dict:
-    """Return a shallow copy of `location` with demand_multiplier replaced by the
-    traffic-derived value. Never mutates the content cache. This is the single
-    integration touchpoint ServiceScene uses before build_spawn_schedule.
+def spot_location(run, graph: TrafficGraph | None = None) -> dict:
+    """The 'location' dict ServiceScene consumes, synthesized from the parked
+    spot: the district supplies the crowd, the streets supply the demand.
     """
-    if run.location_id is None:
-        return location
-    loc = dict(location)
-    loc["demand_multiplier"] = effective_demand_multiplier(
-        run.traffic_history, content.locations(), run.location_id, run.day)
-    return loc
+    graph = graph or load_graph()
+    pos = run.park_pos
+    if pos is None:
+        hood = next(iter(hoods.all_hoods().values()))
+        return {"name": hood["name"], "crowd": hood["crowd"],
+                "demand_multiplier": 1.0, "rival_contested": False, "hood": None}
+    hood_id = hoods.hood_at(pos)
+    hood = hoods.all_hoods()[hood_id]
+    st = spot_stats(run.traffic_history, graph, pos, run.day)
+    return {"name": hood["name"], "crowd": hood["crowd"],
+            "demand_multiplier": st["demand"], "rival_contested": st["contested"],
+            "hood": hood_id}
 
 
 # --------------------------------------------------------------------------- #
@@ -594,17 +674,31 @@ def weekday_label(day: int) -> str:
     return _WEEKDAYS[(day - 1) % 7]
 
 
-def location_trend(history: dict, location_id: str, days: int = 7,
-                   end_day: int | None = None, key: str = "total") -> list:
-    """[(day, foot)] ascending over the last `days` days present in history."""
+def hood_trend(history: dict, hood_id: str, days: int = 7,
+               end_day: int | None = None, key: str = "total") -> list:
+    """[(day, foot)] ascending for a district over the last `days` recorded."""
     if not history:
         return []
     end = end_day if end_day is not None else max(history)
     out = []
     for d in range(end - days + 1, end + 1):
         dt = history.get(d)
-        if dt and location_id in dt.location_foot:
-            out.append((d, dt.location_foot[location_id][key]))
+        if dt and hood_id in dt.hood_foot:
+            out.append((d, dt.hood_foot[hood_id][key]))
+    return out
+
+
+def spot_trend(history: dict, graph: TrafficGraph, pos, days: int = 7,
+               end_day: int | None = None, key: str = "window") -> list:
+    """[(day, foot)] ascending for one exact kerb — the parked spot's history."""
+    if not history or pos is None:
+        return []
+    end = end_day if end_day is not None else max(history)
+    out = []
+    for d in range(end - days + 1, end + 1):
+        dt = history.get(d)
+        if dt:
+            out.append((d, foot_at(dt, graph, pos)[key]))
     return out
 
 

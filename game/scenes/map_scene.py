@@ -6,7 +6,7 @@ zoomable and scrubbable — a real-time reference for where the foot traffic is.
 """
 import pygame
 
-import content
+import hoods
 import map_view as mv
 import traffic
 import traffic_view as tv
@@ -25,31 +25,28 @@ class MapViewScene(GameScene):
         super().__init__(game, run)
         self.title = title
         self.graph = traffic.load_graph()
-        self.locations = content.locations()
-        self.anchor = {lid: tuple(self.graph.pos[self.graph.location_anchor[lid]])
-                       for lid in self.locations}
+        self.hoods = hoods.all_hoods()
         self.data = tv.data_from_run(run)
         self.day = day if day is not None else run.day
         if self.day not in self.data.history:
             self.day = self.data.days[-1] if self.data.days else self.day
         self.map_img = mv.load_map(game.assets)
         self.cam = mv.Camera(VP, mv.world_size())
-        self.cam.focus(self._loc_bbox())
+        self.cam.focus(self._street_bbox())
         self.view = tv.TrafficView(self.data, self.day, seed=run.seed,
                                    max_bucket=max_bucket)
         self.view.scrubber.playing = False
         self.view.scrubber.bucket_f = float(max(0, min(traffic.NUM_BUCKETS - 1, bucket)))
         self.t = 0.0
-        self._phase = tv.pin_phases(self.locations)
         self._drag = None
         # The key that opened this view is usually still held on the first frame.
         # Ignore close keys until they've been released once, or the overlay would
         # open and shut every frame.
         self._armed = False
 
-    def _loc_bbox(self):
-        xs = [p[0] for p in self.anchor.values()]
-        ys = [p[1] for p in self.anchor.values()]
+    def _street_bbox(self):
+        xs = [p[0] for line in self.graph.polylines for p in line]
+        ys = [p[1] for line in self.graph.polylines for p in line]
         return (min(xs), min(ys), max(xs), max(ys))
 
     def _close_rect(self):
@@ -127,16 +124,18 @@ class MapViewScene(GameScene):
         scrim = pygame.Surface((VP[2], VP[3]), pygame.SRCALPHA)
         scrim.fill((6, 8, 16, 110))
         surface.blit(scrim, (VP[0], VP[1]))
+        tv.draw_street_graph(surface, self.graph, self.cam.transform(),
+                             color=tv.STREET_DIM)
         if self._has_data():
             self.view.draw(surface, self.cam.transform())
-        for lid in self.locations:
-            loc = self.locations[lid]
-            parked = lid == self.run.location_id
-            tv.draw_spot_pin(surface, a, loc["name"],
-                             self.cam.world_to_screen(*self.anchor[lid]),
-                             self.t, self._phase[lid], parked=parked,
-                             contested=loc.get("rival_contested", False),
-                             scale=0.9, label=parked)
+        for hid, h in self.hoods.items():
+            cx, cy = self.cam.world_to_screen(*h["center"])
+            ui.text(surface, a, h["name"], (int(cx), int(cy)), size=12,
+                    color=ui.DIM, center=True)
+        if self.run.park_pos:
+            tv.draw_spot_pin(surface, a, hoods.describe(self.run.park_pos),
+                             self.cam.world_to_screen(*self.run.park_pos),
+                             self.t, parked=True, scale=0.9, label=True)
         surface.set_clip(clip)
 
         ui.panel(surface, (0, 0, config.SCREEN_W, 40), (14, 16, 22))
