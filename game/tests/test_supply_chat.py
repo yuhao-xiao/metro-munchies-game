@@ -133,3 +133,62 @@ def test_buy_shortens_shelf_life_for_a_low_hidden_quality_lot(monkeypatch):
     assert lots
     got_shelf = lots[0].days_left if hasattr(lots[0], "days_left") else lots[0].shelf_life_days
     assert got_shelf < full_shelf
+
+
+# ---- supplier trust: wired into the LLM call, the deal terms, and the meter ----
+
+def test_send_message_forwards_the_current_trust_score_to_the_llm(monkeypatch):
+    scene, run = _open_first_ingredient()
+    sid = scene.deal["supplier"]
+    run.supplier_relationships[sid] = 12.0
+    ask_before = scene.deal["ask"]
+
+    seen = {}
+
+    def fake_supplier_reply(*args, **kwargs):
+        seen["relationship_score"] = kwargs.get("relationship_score")
+        return {"reply": "fine.", "proposed_price": ask_before + 1.0}
+
+    monkeypatch.setattr(llm, "supplier_reply", fake_supplier_reply)
+    scene.deal["input_text"] = "I can pay your asking price."
+    scene._send_message()
+
+    assert seen["relationship_score"] == 12.0
+
+
+def test_paying_full_ask_raises_trust_and_walking_away_lowers_it():
+    scene, run = _open_first_ingredient()
+    sid = scene.deal["supplier"]
+    before = scene._supplier_relationship(sid)
+
+    scene._accept_ask()
+    assert scene._supplier_relationship(sid) > before
+
+    scene._pick_ingredient(scene._dsupplier()["sells"][0])
+    mid = scene._supplier_relationship(sid)
+    scene._deal_click(scene._deal_haggle_buttons()["walk"].center)
+    assert scene._supplier_relationship(sid) < mid
+
+
+def test_walking_away_records_only_one_relationship_hit_per_negotiation():
+    scene, run = _open_first_ingredient()
+    sid = scene.deal["supplier"]
+
+    scene._record_relationship("walk_away")
+    after_first = run.supplier_relationships[sid]
+    scene._record_relationship("walk_away")
+
+    assert run.supplier_relationships[sid] == after_first
+
+
+def test_supplier_relationship_changes_the_next_opening_ask():
+    scene, run = _open_first_ingredient()
+    sid = scene.deal["supplier"]
+    ing = scene.deal["sel_ing"]
+    neutral_ask = scene.deal["ask"]
+
+    scene.deal["mode"] = "pick"
+    run.supplier_relationships[sid] = 90.0
+    scene._pick_ingredient(ing)
+
+    assert scene.deal["ask"] < neutral_ask

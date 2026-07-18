@@ -69,9 +69,40 @@ def _quality_prompt_lines(hidden_quality: float | None) -> str:
     )
 
 
+def _relationship_prompt_lines(relationship_score: float | None) -> str:
+    if relationship_score is None:
+        return ""
+    if relationship_score >= 80:
+        stance = (
+            "This buyer is one of your best, most trusted regulars — you're genuinely warm "
+            "and a little more generous than usual, and you'd mention (briefly, in character) "
+            "that you look out for customers like them."
+        )
+    elif relationship_score >= 60:
+        stance = (
+            "This buyer has been fair and reliable with you before — friendly and a bit more "
+            "willing to bend than a stranger would get."
+        )
+    elif relationship_score >= 40:
+        stance = "You have no strong history with this buyer either way — professional, neutral."
+    elif relationship_score >= 20:
+        stance = (
+            "This buyer has burned you before (haggled you hard or walked away from a deal) — "
+            "you're noticeably more guarded and less willing to bend, though still civil."
+        )
+    else:
+        stance = (
+            "This buyer has a bad history with you (repeated hard haggling or walking away) — "
+            "you're curt, skeptical, and reluctant to give any ground. You'll still deal with "
+            "them if the price is right, but you don't trust them."
+        )
+    return f"\n\nYour history with this specific buyer: {stance}"
+
+
 def _system_prompt(
     supplier: dict, fair_price: float, floor: float, qty: int, round_num: int, max_rounds: int,
     hidden_quality: float | None = None,
+    relationship_score: float | None = None,
 ) -> str:
     rounds_left = max_rounds - round_num
     return (
@@ -103,7 +134,7 @@ def _system_prompt(
         f"negotiating. Be realistic but not hostile: firm, brief, and willing to make "
         f"a modest concession for a believable buyer. Do not state the fair price, "
         f"floor, or round count to the buyer directly."
-    ) + _quality_prompt_lines(hidden_quality)
+    ) + _quality_prompt_lines(hidden_quality) + _relationship_prompt_lines(relationship_score)
 
 
 def supplier_reply(
@@ -116,21 +147,29 @@ def supplier_reply(
     message_history: list,
     player_message: str,
     hidden_quality: float | None = None,
+    relationship_score: float | None = None,
 ) -> dict:
     """Ask the model to voice the supplier's next move.
 
     `message_history` is a list of {"role": "user"|"assistant", "content": str}
     dicts from prior turns in this session. `hidden_quality` (0..1, optional) is
     this batch's true condition — see negotiation.get_supplier_reaction for the
-    contract. Returns {"reply": str, "proposed_price": float} — the caller is
-    responsible for clamping proposed_price to a legal decision before resolving
-    anything.
+    contract. `relationship_score` (0..100, optional) is this supplier's trust
+    score for the current buyer (see negotiation.supplier_relationship_delta) —
+    it only steers tone here (warmer/curter dialogue); the actual price terms
+    are already adjusted separately, before this call, by
+    negotiation.relationship_adjusted_supplier. Returns
+    {"reply": str, "proposed_price": float} — the caller is responsible for
+    clamping proposed_price to a legal decision before resolving anything.
     """
     client = _get_client()
     messages = [
         {
             "role": "system",
-            "content": _system_prompt(supplier, fair_price, floor, qty, round_num, max_rounds, hidden_quality),
+            "content": _system_prompt(
+                supplier, fair_price, floor, qty, round_num, max_rounds,
+                hidden_quality, relationship_score,
+            ),
         },
         *message_history,
         {"role": "user", "content": player_message},

@@ -313,3 +313,20 @@ def test_supplier_relationship_delta_punishes_walking_away():
 
 def test_supplier_relationship_delta_unknown_event_is_neutral():
     assert neg.supplier_relationship_delta("something_else") == 0.0
+
+
+def test_get_supplier_reaction_forwards_relationship_score_to_the_llm(monkeypatch):
+    import llm
+
+    seen = {}
+
+    def fake_supplier_reply(*args, **kwargs):
+        seen["relationship_score"] = kwargs.get("relationship_score")
+        return {"reply": "hey", "proposed_price": neg.opening_ask(SUP, BASE, 10)}
+
+    monkeypatch.setattr(llm, "supplier_reply", fake_supplier_reply)
+    neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=neg.opening_ask(SUP, BASE, 10), round_num=0,
+        message_history=[], player_message="hi", relationship_score=15.0,
+    )
+    assert seen["relationship_score"] == 15.0

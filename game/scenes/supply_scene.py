@@ -268,6 +268,10 @@ class SupplyScene(GameScene):
         score = self._supplier_relationship(sid)
         return f"Trust {score:.0f}/100 - {neg.supplier_relationship_label(score)}"
 
+    def _draw_relationship_meter(self, surface, rect, sid: str | None = None) -> None:
+        score = self._supplier_relationship(sid)
+        ui.bar(surface, rect, score / 100.0, color=self._relationship_color(score), back=ui.PANEL_HI)
+
     def _deal_terms_supplier(self) -> dict:
         return neg.relationship_adjusted_supplier(self._dsupplier(), self._supplier_relationship())
 
@@ -276,13 +280,14 @@ class SupplyScene(GameScene):
 
     def _record_relationship(self, event: str, unit_price: float | None = None) -> None:
         d = self.deal
-        if not d:
+        if not d or d.get("relationship_recorded"):
             return
         sid = d["supplier"]
         before = self._supplier_relationship(sid)
         delta = neg.supplier_relationship_delta(event, unit_price, d.get("opening_ask"))
         after = neg.clamp_relationship(before + delta)
         self.run.supplier_relationships[sid] = after
+        d["relationship_recorded"] = True
 
     # ---- deal: transitions & actions ----
     # Haggling is a natural-language chat with the supplier (negotiation.get_supplier_reaction),
@@ -297,6 +302,7 @@ class SupplyScene(GameScene):
             "msg": "Pick an ingredient to haggle.",
             "history": [], "chat": [], "input_text": "", "sending": False,
             "hidden_quality": None, "hint": None, "opening_ask": 0.0,
+            "relationship_recorded": False,
         }
 
     def _pick_ingredient(self, ing: str) -> None:
@@ -329,6 +335,7 @@ class SupplyScene(GameScene):
         if d.get("hint"):
             d["chat"].append(("system", d["hint"]))
         d["input_text"] = ""
+        d["relationship_recorded"] = False
         d["msg"] = "Type an offer or a case for a better price, then Enter/Send."
 
     def _adjust_qty(self, delta: int) -> None:
@@ -348,7 +355,7 @@ class SupplyScene(GameScene):
         try:
             res = neg.get_supplier_reaction(
                 self._deal_terms_supplier(), self._dbase(), d["qty"], d["ask"], d["round"], d["history"], msg,
-                hidden_quality=d["hidden_quality"],
+                hidden_quality=d["hidden_quality"], relationship_score=self._supplier_relationship(),
             )
         except Exception:
             d["chat"].append(("system", "Connection hiccup reaching the supplier — try again, or Accept the standing ask."))
@@ -540,9 +547,11 @@ class SupplyScene(GameScene):
         ui.text(surface, a, sup["name"], (bx, by + 8), size=15, color=ui.WHITE, center=True)
         ui.text(surface, a, f"{badge}   lead {sup['lead_time_days']}d   min {sup['min_order']}",
                 (bx, by + 26), size=12, color=ui.ACCENT if is_corp else ui.DIM, center=True)
-        rel = self._supplier_relationship(s.get(Stall).supplier_id)
-        ui.text(surface, a, self._relationship_text(s.get(Stall).supplier_id), (bx, by + 42),
+        sid = s.get(Stall).supplier_id
+        rel = self._supplier_relationship(sid)
+        ui.text(surface, a, self._relationship_text(sid), (bx, by + 42),
                 size=11, color=self._relationship_color(rel), center=True)
+        self._draw_relationship_meter(surface, pygame.Rect(bx - 45, by + 54, 90, 6), sid)
 
     def _draw_truck(self, surface) -> None:
         a = self.game.assets
@@ -614,7 +623,8 @@ class SupplyScene(GameScene):
         rel = self._supplier_relationship()
         ui.text(surface, a, self._relationship_text(), (DEAL_BOX.x + 20, DEAL_BOX.y + 42),
                 size=13, color=self._relationship_color(rel))
-        ui.text(surface, a, "Pick an ingredient to haggle:", (DEAL_BOX.x + 20, DEAL_BOX.y + 46),
+        self._draw_relationship_meter(surface, pygame.Rect(DEAL_BOX.x + 220, DEAL_BOX.y + 44, 120, 8))
+        ui.text(surface, a, "Pick an ingredient to haggle:", (DEAL_BOX.x + 20, DEAL_BOX.y + 60),
                 size=14, color=ui.DIM)
         level_season = self.level.get("season")
         for rect, ing in self._deal_ingredient_cells():
@@ -641,6 +651,7 @@ class SupplyScene(GameScene):
         rel = self._supplier_relationship()
         ui.text(surface, a, self._relationship_text(), (b.right - 20, b.y + 20),
                 size=12, color=self._relationship_color(rel), center=True)
+        self._draw_relationship_meter(surface, pygame.Rect(b.right - 120, b.y + 30, 100, 6))
         ui.wrapped_text(
             surface, a, sup.get("persona", ""),
             (b.x + 20, b.y + 40, b.w - 40, 42),

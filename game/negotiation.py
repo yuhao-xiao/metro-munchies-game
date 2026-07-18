@@ -314,6 +314,7 @@ def get_supplier_reaction(
     message_history: list,
     player_message: str,
     hidden_quality: float | None = None,
+    relationship_score: float | None = None,
 ) -> dict:
     """Voice the supplier's next move via the LLM, then clamp it to a legal deal.
 
@@ -322,11 +323,15 @@ def get_supplier_reaction(
     sourcing_risk.hidden_quality) is this specific batch's true condition — passed
     through so the LLM can react in character if the player probes about freshness,
     but it never changes the price math here; the game-state consequence (shorter
-    shelf life) is applied separately, in the scene, at purchase time. The LLM only
-    ever supplies a `reply` and a `proposed_price` — this function is what turns
-    that into an authoritative decision, by running the proposal through
-    clamp_supplier_offer() exactly as if it were a haggle offer. The LLM cannot
-    talk its way past the real floor/patience math.
+    shelf life) is applied separately, in the scene, at purchase time.
+    `relationship_score` (0..100, see supplier_relationship_delta) is this
+    supplier's trust in the buyer — the caller should already have applied it to
+    `supplier`'s terms via relationship_adjusted_supplier before calling this, so
+    here it only steers the LLM's tone (warmer/curter dialogue), never the price
+    math twice. The LLM only ever supplies a `reply` and a `proposed_price` — this
+    function is what turns that into an authoritative decision, by running the
+    proposal through clamp_supplier_offer() exactly as if it were a haggle offer.
+    The LLM cannot talk its way past the real floor/patience math.
 
     Returns {"decision": "accept"|"counter"|"walk", "price": ..., "reply": str}.
     """
@@ -337,7 +342,7 @@ def get_supplier_reaction(
     buyer_offer = extract_unit_offer(player_message)
     voiced = llm.supplier_reply(
         supplier, fair, floor, qty, round_num, MAX_ROUNDS, message_history, player_message,
-        hidden_quality=hidden_quality,
+        hidden_quality=hidden_quality, relationship_score=relationship_score,
     )
     resolved = clamp_supplier_offer(
         supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer
