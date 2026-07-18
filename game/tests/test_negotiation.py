@@ -1,5 +1,7 @@
 """Headless tests for the pure supplier-haggling math."""
 
+import math
+
 import negotiation as neg
 
 # a hand-built supplier: base multiplier 1.0 so 'fair' == base_price at qty<tier
