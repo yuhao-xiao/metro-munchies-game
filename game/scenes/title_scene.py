@@ -29,8 +29,11 @@ class TitleScene(GameScene):
     def _start_rect(self) -> pygame.Rect:
         return pygame.Rect(MARGIN_X, 280, BUTTON_W, 48)
 
-    def _quit_rect(self) -> pygame.Rect:
+    def _settings_rect(self) -> pygame.Rect:
         return pygame.Rect(MARGIN_X, 340, BUTTON_W, 48)
+
+    def _quit_rect(self) -> pygame.Rect:
+        return pygame.Rect(MARGIN_X, 400, BUTTON_W, 48)
 
     def on_input(self, input_state) -> None:
         if ui.just_pressed(self.prev_input, input_state, pygame.K_RETURN):
@@ -41,6 +44,8 @@ class TitleScene(GameScene):
             pos = input_state.mouse_pos
             if self._start_rect().collidepoint(pos):
                 self._start()
+            elif self._settings_rect().collidepoint(pos):
+                self._open_settings()
             elif self._quit_rect().collidepoint(pos):
                 self._quit()
 
@@ -48,6 +53,11 @@ class TitleScene(GameScene):
         from scenes.location_scene import LocationScene
 
         self.game.scenes.replace(LocationScene(self.game, self.run))
+
+    def _open_settings(self) -> None:
+        from scenes.settings_scene import SettingsScene
+
+        self.game.scenes.push(SettingsScene(self.game))
 
     def _quit(self) -> None:
         self.game.running = False  # exit; the loop's pygame.quit() cleans up
@@ -62,8 +72,9 @@ class TitleScene(GameScene):
         ui.text(surface, a, "RUSH HOUR KITCHEN", (MARGIN_X, 120), size=40, color=ui.ACCENT)
         ui.text(surface, a, "a NYC food-truck sim", (MARGIN_X, 168), size=18, color=ui.DIM)
 
-        ui.panel(surface, (MARGIN_X - 16, 260, BUTTON_W + 32, 152), ui.PANEL)
+        ui.panel(surface, (MARGIN_X - 16, 260, BUTTON_W + 32, 212), ui.PANEL)
         ui.button(surface, a, self._start_rect(), "Start Shift", mp)
+        ui.button(surface, a, self._settings_rect(), "Settings", mp)
         ui.button(surface, a, self._quit_rect(), "Quit", mp)
 
-        ui.text(surface, a, "ENTER to start   ESC to quit", (MARGIN_X, 460), size=14, color=ui.DIM)
+        ui.text(surface, a, "ENTER to start   ESC to quit", (MARGIN_X, 490), size=14, color=ui.DIM)

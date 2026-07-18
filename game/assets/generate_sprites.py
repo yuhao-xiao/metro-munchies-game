@@ -977,7 +977,7 @@ def tile_market_grass(c):
 
 
 TILES = {
-    "sidewalk": tile_sidewalk, "grass": tile_grass,
+    "sidewalk": tile_sidewalk, "grass": tile_grass, "road": tile_road,
     "plaza": tile_plaza, "parking_spot": tile_parking,
     "market_stall": tile_market_stall, "market_cobble": tile_market_cobble,
     "market_cobble_alt": tile_market_cobble_alt, "market_grass": tile_market_grass,

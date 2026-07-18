@@ -17,6 +17,7 @@ class AssetStore:
     def __init__(self):
         self._images: dict = {}
         self._fonts: dict = {}
+        self._sounds: dict = {}
 
     def image(self, path: str) -> pygame.Surface:
         if path not in self._images:
@@ -29,3 +30,8 @@ class AssetStore:
             path = _FONT_DIR / _FONT_FILES[weight]
             self._fonts[key] = pygame.font.Font(str(path), size)
         return self._fonts[key]
+
+    def sound(self, path: str) -> pygame.mixer.Sound:
+        if path not in self._sounds:
+            self._sounds[path] = pygame.mixer.Sound(path)
+        return self._sounds[path]

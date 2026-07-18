@@ -83,6 +83,25 @@ def bar(surface: pygame.Surface, rect, frac: float, color=GOOD, back=PANEL_HI) -
         pygame.draw.rect(surface, color, fill, border_radius=3)
 
 
+def slider(surface: pygame.Surface, rect, frac: float, color=ACCENT) -> None:
+    """A draggable-looking volume slider: filled track + a round handle at `frac`.
+    Drawing only — callers turn mouse position into `frac` via slider_frac_for_x
+    and hold the value themselves (settings live on AudioManager, not here)."""
+    r = pygame.Rect(rect)
+    bar(surface, r, frac, color=color, back=PANEL_HI)
+    knob_x = r.x + int(r.w * max(0.0, min(1.0, frac)))
+    pygame.draw.circle(surface, WHITE, (knob_x, r.centery), r.h // 2 + 5)
+    pygame.draw.circle(surface, color, (knob_x, r.centery), r.h // 2 + 5, width=2)
+
+
+def slider_frac_for_x(rect, x: int) -> float:
+    """Pure: map a mouse x position to the 0..1 fraction along rect's width."""
+    r = pygame.Rect(rect)
+    if r.w == 0:
+        return 0.0
+    return max(0.0, min(1.0, (x - r.x) / r.w))
+
+
 # --------------------------------------------------------------------------- #
 # Charts & the traffic heat ramp (used by the traffic overlay + report)
 # --------------------------------------------------------------------------- #
