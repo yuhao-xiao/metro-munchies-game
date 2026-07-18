@@ -10,12 +10,17 @@ fair and will concede toward the buyer's offer each round, but never below a
 floor. A firmer (more reliable) supplier holds a higher floor.
 """
 
+import hashlib
 import re
 
 
 OPEN_MARKUP = 0.10  # opening ask sits this fraction above fair
 MAX_ROUNDS = 9  # a hard cap on patience; players can accept or walk any round before this
 DEFAULT_SUPPLIER_RELATIONSHIP = 50.0
+# odds that a persona willing to beat the buyer's own ask actually gives them
+# that better price, instead of just meeting the ask exactly every time (see
+# clamp_supplier_offer) — some personas get to feel genuinely generous, most don't.
+GENEROUS_ACCEPT_CHANCE = 0.35
 _EPS = 1e-6
 
 _MONEY_RE = re.compile(
@@ -285,6 +290,20 @@ def extract_qty_offer(message: str) -> int | None:
     return max(matches) if matches else None
 
 
+def generosity_roll(
+    supplier: dict, qty: int, round_num: int, buyer_offer: float, proposed_price: float
+) -> float:
+    """Deterministic 0..1 roll for whether a generous persona's better-than-asked
+    price actually reaches the buyer this turn (see clamp_supplier_offer).
+
+    Hashed from the negotiation state rather than real randomness, so replaying
+    the same inputs always gives the same outcome — reproducible and testable,
+    same pattern as sourcing_risk.hidden_quality.
+    """
+    key = f"{supplier.get('name', '')}:{qty}:{round_num}:{buyer_offer:.4f}:{proposed_price:.4f}".encode()
+    return int(hashlib.sha256(key).hexdigest(), 16) % 10_000 / 10_000.0
+
+
 def clamp_supplier_offer(
     supplier: dict,
     base_price: float,
@@ -301,6 +320,12 @@ def clamp_supplier_offer(
     supplier_counter(): "accept" at the clamped price, "counter" with the
     price pulled back to a legal range, or "walk" if patience (MAX_ROUNDS) is
     spent and the proposal never cleared the floor.
+
+    When the model wants to be more generous than what the buyer actually
+    asked for (`proposed_price` at or below `buyer_offer`), that generosity
+    only sometimes reaches the buyer (see generosity_roll/GENEROUS_ACCEPT_CHANCE)
+    — most of the time the deal still settles at exactly `buyer_offer`, so a
+    persona doesn't look reliably softer than the player's own ask.
     """
     floor = price_floor(supplier, base_price, qty)
 
@@ -314,6 +339,13 @@ def clamp_supplier_offer(
 
     if buyer_offer is not None and buyer_offer >= floor - _EPS:
         if proposed_price <= buyer_offer + _EPS:
+            if (
+                proposed_price < buyer_offer - _EPS
+                and generosity_roll(supplier, qty, round_num, buyer_offer, proposed_price) < GENEROUS_ACCEPT_CHANCE
+            ):
+                # this persona feels generous this turn and actually beats the buyer's own ask,
+                # rather than just settling for exactly what was asked every single time
+                return {"decision": "accept", "price": round(max(proposed_price, floor), 2)}
             return {"decision": "accept", "price": round(buyer_offer, 2)}
         min_counter = min(prev_ask, round(buyer_offer + 0.01, 4))
         clamped = min(prev_ask, max(min_counter, proposed_price))
@@ -379,8 +411,14 @@ def get_supplier_reaction(
     resolved = clamp_supplier_offer(
         supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer
     )
+    # Only swap in a canned line if the model's own words state a number that no
+    # longer matches the resolved price (the bug this guards against: dialogue
+    # referencing a stale figure) — not just because the clamp adjusted the price
+    # at all, which happens on almost every turn and would otherwise discard the
+    # model's actual persona-flavored reply nearly every time a number is legible.
     reply = voiced["reply"]
-    if buyer_offer is not None and abs(voiced["proposed_price"] - resolved["price"]) >= 0.005:
+    stated_price = extract_unit_offer(reply)
+    if stated_price is not None and abs(stated_price - resolved["price"]) >= 0.005:
         if resolved["decision"] == "accept":
             reply = f"Deal. I can do ${resolved['price']:.2f}/unit."
         elif resolved["decision"] == "counter":

@@ -187,6 +187,49 @@ def test_clamp_keeps_supplier_counter_above_buyers_offer():
     assert 2.30 < res["price"] <= ask
 
 
+# ---- generosity roll: a model wanting to beat the buyer's own ask only sometimes does ----
+
+def test_generosity_roll_is_deterministic_for_the_same_inputs():
+    a = neg.generosity_roll(SUP, 10, 0, buyer_offer=2.30, proposed_price=2.25)
+    b = neg.generosity_roll(SUP, 10, 0, buyer_offer=2.30, proposed_price=2.25)
+    assert a == b
+    assert 0.0 <= a < 1.0
+
+
+def test_generosity_roll_varies_with_negotiation_state():
+    a = neg.generosity_roll(SUP, 10, 0, buyer_offer=2.30, proposed_price=2.25)
+    b = neg.generosity_roll(SUP, 6, 0, buyer_offer=2.30, proposed_price=2.25)
+    assert a != b
+
+
+def test_clamp_usually_settles_at_exactly_the_buyers_offer_when_the_model_is_generous():
+    # qty=10 lands on the "not generous this time" side of the roll for these inputs
+    # (see test_generosity_roll_is_deterministic_for_the_same_inputs) — the common case.
+    res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=2.53, proposed_price=2.25, round_num=0, buyer_offer=2.30)
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+
+
+def test_clamp_sometimes_passes_along_a_price_better_than_the_buyers_own_ask():
+    # qty=6 lands on the "generous this time" side of the roll for these same inputs —
+    # the model's own better-than-asked price should reach the buyer instead of being
+    # pulled up to match their ask.
+    floor = neg.price_floor(SUP, BASE, 6)
+    res = neg.clamp_supplier_offer(SUP, BASE, 6, prev_ask=2.53, proposed_price=2.25, round_num=0, buyer_offer=2.30)
+    assert res["decision"] == "accept"
+    assert res["price"] == round(max(2.25, floor), 2)
+    assert res["price"] < 2.30
+
+
+def test_generous_accept_never_settles_below_the_floor():
+    floor = neg.price_floor(SUP, BASE, 6)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 6, prev_ask=2.53, proposed_price=floor - 0.5, round_num=0, buyer_offer=floor,
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] >= round(floor, 2)
+
+
 def test_clamp_accepts_a_proposal_that_meets_or_beats_the_standing_ask():
     ask = neg.opening_ask(SUP, BASE, 10)
     res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=ask + 1.0, round_num=0)
@@ -255,6 +298,25 @@ def test_supplier_reaction_corrects_downward_llm_counter(monkeypatch):
     assert res["decision"] == "accept"
     assert res["price"] == 2.30
     assert "$2.30" in res["reply"]
+
+
+def test_supplier_reaction_keeps_the_models_own_words_when_it_never_stated_a_number(monkeypatch):
+    # the resolved price can differ from proposed_price on almost every turn once a
+    # buyer_offer is legible — that alone shouldn't nuke the model's actual reply.
+    # Only a reply that itself states a now-wrong figure should get replaced.
+    import llm
+
+    monkeypatch.setattr(
+        llm,
+        "supplier_reply",
+        lambda *a, **k: {"reply": "You've got a deal, glad we could work it out.", "proposed_price": 2.25},
+    )
+    res = neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=2.53, round_num=0, message_history=[], player_message="how about $2.30",
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+    assert res["reply"] == "You've got a deal, glad we could work it out."
 
 
 # ---- supplier relationship (trust) memory across days ----
