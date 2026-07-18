@@ -28,10 +28,13 @@ class FakeGame:
         self.assets = AssetStore()
 
 
-def _run(day=2, seed=1234, loc="midtown_plaza"):
+def _run(day=2, seed=1234, park=True):
     traffic.reset_caches()
-    run = RunState(day=day, seed=seed, location_id=loc)
+    run = RunState(day=day, seed=seed)
     traffic.ensure_history(run)
+    if park:  # park somewhere real so scenes have a spot to describe
+        g = traffic.load_graph()
+        run.park_pos = traffic.snap_to_street(g, g.pos[0])[0]
     return run
 
 

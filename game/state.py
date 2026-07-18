@@ -41,8 +41,9 @@ class DayTraffic:
     events: list  # [{"type": "station_closure"|"parade", "node": id, "label": str}]
     # flows[bucket][edge_index] = [forward_count, reverse_count]
     flows: list
-    # location_id -> {"total": f, "window": f (lunch rush), "by_bucket": [48 floats]}
-    location_foot: dict
+    # neighborhood id -> {"total": f, "window": f (lunch rush), "by_bucket": [48 floats]}
+    # (a free-form spot's own foot traffic is derived from `flows` on demand)
+    hood_foot: dict
 
 
 @dataclass
@@ -51,7 +52,9 @@ class RunState:
     cash: float = 200.0
     reputation: float = 3.0  # 0..5 stars, nudged by served/lost customers
     truck_id: str = "truck_burger"
-    location_id: str | None = None  # None until the player parks the first day
+    # where the truck is parked: a free-form (x, y) point snapped onto the street
+    # graph, in map-image world coords. None until the player parks the first day.
+    park_pos: tuple | None = None
     # ingredient id -> list of lots (multiple lots age independently)
     inventory: dict[str, list[StockLot]] = field(default_factory=dict)
     pending_deliveries: list[Delivery] = field(default_factory=list)

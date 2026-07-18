@@ -141,69 +141,96 @@ def snap(nodes, road, radius=20):
 
 
 # ---------------------------------------------------------------------------
-# Street-following edge routing: A* over a half-resolution cost grid where
-# road pixels are cheap, plain land is pricey, and water is nearly forbidden —
-# so paths hug the drawn streets and cross rivers only on the drawn bridges.
+# Street-following edge routing: A* at FULL resolution over a cost grid where
+# drawn road pixels are cheap, plain land is heavily penalized and water is
+# near-forbidden — so paths sit on the streets instead of cutting across blocks.
+# (Routing at half-res merged parallel streets into blobs and paths wandered.)
+# The same grid is exported as nav_cost.png for the in-game graph editor.
 # ---------------------------------------------------------------------------
+# Land is dearer than road so paths hug streets, but NOT so dear that A* would
+# rather loop a whole block than step over a 2px gap in the raster — that is what
+# produced 5-7x detours that read on the map as a stray second network.
+COST_ROAD, COST_NEAR, COST_LAND, COST_WATER = 1.0, 3.0, 12.0, 400.0
+COST_LAND_RELAXED = 2.5   # fallback grid: keep off the water, stop fussing about kerbs
+MAX_DETOUR = 2.2          # routed length / straight-line length before we retry
+
+
+def _dilate(mask):
+    out = mask.copy()
+    out[1:, :] |= mask[:-1, :]
+    out[:-1, :] |= mask[1:, :]
+    out[:, 1:] |= mask[:, :-1]
+    out[:, :-1] |= mask[:, 1:]
+    return out
+
+
 def _cost_grid(img):
+    """Full-resolution float cost grid + the class map used for the nav asset."""
     road = _mask(img, _ROAD, 44)
     water = _mask(img, _WATER, 30)
-    H2, W2 = road.shape[0] // 2, road.shape[1] // 2
-    # OR-pool roads (keeps 2px streets alive), AND-pool water (keeps bridges dry)
-    road_c = road[:H2 * 2, :W2 * 2].reshape(H2, 2, W2, 2).any(axis=(1, 3))
-    water_c = water[:H2 * 2, :W2 * 2].reshape(H2, 2, W2, 2).all(axis=(1, 3))
-    cost = np.full((H2, W2), 5.0, dtype=np.float32)
-    cost[road_c] = 1.0
-    cost[water_c & ~road_c] = 55.0
-    return cost
+    near = _dilate(road) & ~road          # 1px shoulder bridges tiny raster gaps
+    cls = np.full(road.shape, 2, dtype=np.uint8)   # 2 = land
+    cls[water] = 3
+    cls[near] = 1
+    cls[road] = 0
+    cost = np.choose(cls, [COST_ROAD, COST_NEAR, COST_LAND, COST_WATER]
+                     ).astype(np.float32)
+    return cost, cls
+
+
+def _relaxed_cost_grid(cls):
+    """Fallback grid for short local connectors across broken road pixels."""
+    return np.choose(cls, [COST_ROAD, COST_NEAR, COST_LAND_RELAXED, COST_WATER]
+                     ).astype(np.float32)
 
 
 _SQ2 = math.sqrt(2.0)
+_STEPS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+          (1, 1, _SQ2), (1, -1, _SQ2), (-1, 1, _SQ2), (-1, -1, _SQ2))
 
 
-def _astar(cost, start, goal, margin=75):
+def _astar(cost, start, goal, margin=90):
+    """Bounded 8-way A*; `cost` is a flat float list for speed."""
     H, W = cost.shape
     x0 = max(0, min(start[0], goal[0]) - margin)
     y0 = max(0, min(start[1], goal[1]) - margin)
     x1 = min(W - 1, max(start[0], goal[0]) + margin)
     y1 = min(H - 1, max(start[1], goal[1]) + margin)
+    flat = cost[y0:y1 + 1, x0:x1 + 1].ravel().tolist()
     w = x1 - x0 + 1
-
-    def idx(x, y):
-        return (y - y0) * w + (x - x0)
+    gx, gy = goal
 
     def h(x, y):
-        dx, dy = abs(x - goal[0]), abs(y - goal[1])
+        dx, dy = abs(x - gx), abs(y - gy)
         return max(dx, dy) + (_SQ2 - 1) * min(dx, dy)
 
-    dist = {idx(*start): 0.0}
+    si = (start[1] - y0) * w + (start[0] - x0)
+    gi = (goal[1] - y0) * w + (goal[0] - x0)
+    dist = {si: 0.0}
     prev = {}
-    pq = [(h(*start), start)]
+    pq = [(h(*start), si, start[0], start[1])]
     while pq:
-        f, (x, y) = heapq.heappop(pq)
-        if (x, y) == goal:
+        f, i, x, y = heapq.heappop(pq)
+        if i == gi:
             break
-        d = dist[idx(x, y)]
+        d = dist[i]
         if f - h(x, y) > d + 1e-9:
             continue
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if dx == 0 and dy == 0:
-                    continue
-                nx, ny = x + dx, y + dy
-                if not (x0 <= nx <= x1 and y0 <= ny <= y1):
-                    continue
-                nd = d + (_SQ2 if dx and dy else 1.0) * cost[ny, nx]
-                j = idx(nx, ny)
-                if nd < dist.get(j, 1e18):
-                    dist[j] = nd
-                    prev[j] = (x, y)
-                    heapq.heappush(pq, (nd + h(nx, ny), (nx, ny)))
-    if idx(*goal) not in dist:
+        for dx, dy, step in _STEPS:
+            nx, ny = x + dx, y + dy
+            if not (x0 <= nx <= x1 and y0 <= ny <= y1):
+                continue
+            j = (ny - y0) * w + (nx - x0)
+            nd = d + step * flat[j]
+            if nd < dist.get(j, 1e18):
+                dist[j] = nd
+                prev[j] = (x, y)
+                heapq.heappush(pq, (nd + h(nx, ny), j, nx, ny))
+    if gi not in dist:
         return None
     path, cur = [goal], goal
     while cur != start:
-        cur = prev[idx(*cur)]
+        cur = prev[(cur[1] - y0) * w + (cur[0] - x0)]
         path.append(cur)
     path.reverse()
     return path
@@ -235,18 +262,32 @@ def _rdp(points, eps):
     return [p for p, k in zip(points, keep) if k]
 
 
-def route_via(cost, a, b):
-    """Fine-pixel `via` waypoints for the street path a->b (may be empty)."""
-    path = _astar(cost, (a[0] // 2, a[1] // 2), (b[0] // 2, b[1] // 2))
+def _detour_ratio(points, a, b):
+    """Polyline length divided by the endpoint chord length."""
+    direct = math.dist(a, b)
+    if direct <= 1e-6:
+        return 1.0
+    line = [a] + list(points) + [b]
+    return sum(math.dist(p, q) for p, q in zip(line, line[1:])) / direct
+
+
+def route_via(cost, relaxed_cost, a, b):
+    """Street-following `via` waypoints for the path a->b (may be empty)."""
+    start, goal = (int(a[0]), int(a[1])), (int(b[0]), int(b[1]))
+    path = _astar(cost, start, goal)
     if path is None:
         return None
-    pts = _rdp(path, 1.5)
-    via = [[p[0] * 2 + 1, p[1] * 2 + 1] for p in pts[1:-1]]
+    if _detour_ratio(path[1:-1], a, b) > MAX_DETOUR:
+        fallback = _astar(relaxed_cost, start, goal)
+        if fallback is not None and _detour_ratio(fallback[1:-1], a, b) < \
+                _detour_ratio(path[1:-1], a, b):
+            path = fallback
+    via = [[p[0], p[1]] for p in _rdp(path, 1.1)[1:-1]]
     via = [p for p in via
-           if abs(p[0] - a[0]) + abs(p[1] - a[1]) > 6
-           and abs(p[0] - b[0]) + abs(p[1] - b[1]) > 6]
-    if len(via) > 40:
-        idxs = np.linspace(0, len(via) - 1, 40).astype(int)
+           if abs(p[0] - a[0]) + abs(p[1] - a[1]) > 4
+           and abs(p[0] - b[0]) + abs(p[1] - b[1]) > 4]
+    if len(via) > 48:
+        idxs = np.linspace(0, len(via) - 1, 48).astype(int)
         via = [via[i] for i in idxs]
     return via
 
@@ -284,10 +325,16 @@ def main():
         print("WARNING on water after snap:", on_water)
     check_connected(nodes, EDGES)
 
-    cost = _cost_grid(img)
-    edge_records, unrouted, via_counts = [], [], []
+    cost, cls = _cost_grid(img)
+    relaxed_cost = _relaxed_cost_grid(cls)
+    # nav grid for the in-game graph editor (it re-routes edges as you drag,
+    # and the runtime has no numpy/PIL — a greyscale class map is enough)
+    nav = (cls * 80).astype(np.uint8)   # 0 road / 80 near / 160 land / 240 water
+    Image.fromarray(nav, "L").save(MAP_PNG.parent / "nav_cost.png")
+
+    edge_records, unrouted, via_counts, over_detour = [], [], [], []
     for a, b in sorted((a, b) if a < b else (b, a) for a, b in EDGES):
-        via = route_via(cost, nodes[a]["pos"], nodes[b]["pos"])
+        via = route_via(cost, relaxed_cost, nodes[a]["pos"], nodes[b]["pos"])
         if via is None:
             unrouted.append((a, b))
             via = []
@@ -296,12 +343,21 @@ def main():
         if via:
             rec["via"] = via
         edge_records.append(rec)
+        ratio = _detour_ratio(via, nodes[a]["pos"], nodes[b]["pos"])
+        if ratio > MAX_DETOUR:
+            over_detour.append((a, b, ratio))
     if unrouted:
         print("WARNING unrouted (straight chord):", unrouted)
+    if over_detour:
+        warning = [(a, b, round(ratio, 2)) for a, b, ratio in over_detour]
+        print("WARNING over-detoured:", warning)
     routed = sum(1 for c in via_counts if c)
+    max_detour = max(_detour_ratio(rec.get("via", []), nodes[rec["a"]]["pos"],
+                                   nodes[rec["b"]]["pos"]) for rec in edge_records)
     print(f"nodes={len(nodes)} edges={len(edge_records)} "
           f"street-routed={routed}/{len(edge_records)} "
-          f"avg_via={sum(via_counts)/len(via_counts):.1f}")
+          f"avg_via={sum(via_counts)/len(via_counts):.1f} "
+          f"max_detour={max_detour:.2f}")
 
     out = {
         "meta": {"bucket_minutes": 15, "num_buckets": 48, "day_start_hour": 7,
@@ -312,17 +368,18 @@ def main():
         "location_anchors": LOCATION_ANCHORS,
     }
     (ROOT / "content" / "traffic_map.json").write_text(json.dumps(out, indent=2))
-    _overlay(nodes, edge_records)
+    _overlay(nodes, edge_records, {(a, b) for a, b, _ in over_detour})
     print("wrote content/traffic_map.json + content/_overlay.png")
 
 
-def _overlay(nodes, edge_records):
+def _overlay(nodes, edge_records, over_detour=()):
     im = Image.open(MAP_PNG).convert("RGB").copy()
     d = ImageDraw.Draw(im)
     for e in edge_records:
         pa, pb = nodes[e["a"]]["pos"], nodes[e["b"]]["pos"]
         line = [tuple(pa)] + [tuple(p) for p in e.get("via", [])] + [tuple(pb)]
-        d.line(line, fill=(230, 40, 40), width=3, joint="curve")
+        color = (255, 220, 40) if (e["a"], e["b"]) in over_detour else (230, 40, 40)
+        d.line(line, fill=color, width=3, joint="curve")
     anchors = set(LOCATION_ANCHORS.values())
     col = {"subway": (255, 120, 40), "bus": (60, 160, 255), "gate": (215, 215, 215),
            "intersection": (20, 20, 20), "zone": (60, 220, 90)}

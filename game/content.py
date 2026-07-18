@@ -51,13 +51,14 @@ def suppliers() -> dict:
     return _load("suppliers")
 
 
-def locations() -> dict:
-    return _load("locations")
-
-
 def traffic_map() -> dict:
     """The NYC street graph (nodes, edges, zone profiles) the traffic sim walks."""
     return _load("traffic_map")
+
+
+def neighborhoods() -> dict:
+    """Districts the truck can park in: rent, crowd character, blurb."""
+    return _load("neighborhoods")
 
 
 def day(n: int) -> dict:

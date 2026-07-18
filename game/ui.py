@@ -205,6 +205,33 @@ def heat_legend(surface, assets, rect, lo="quiet", hi="busy") -> None:
     surface.blit(img, img.get_rect(topright=(r.right, r.bottom + 3)))
 
 
+def wrap_text(assets, s: str, size: int, max_w: int) -> list:
+    """Split a string into lines that fit `max_w` pixels at `size`."""
+    font = assets.font(size)
+    lines, cur = [], ""
+    for word in s.split():
+        trial = f"{cur} {word}".strip()
+        if cur and font.size(trial)[0] > max_w:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def text_block(surface, assets, s: str, pos, size: int = 12, color=DIM,
+               max_w: int = 200, line_h: int | None = None) -> int:
+    """Draw wrapped text; returns the y just past the last line."""
+    lh = line_h or size + 3
+    x, y = pos
+    for line in wrap_text(assets, s, size, max_w):
+        text(surface, assets, line, (x, y), size=size, color=color)
+        y += lh
+    return y
+
+
 def just_pressed(prev, cur, key: int) -> bool:
     """True on the frame `key` transitions from up to down."""
     return cur.is_down(key) and not prev.is_down(key)

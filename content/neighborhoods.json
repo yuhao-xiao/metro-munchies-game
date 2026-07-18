@@ -1,0 +1,112 @@
+{
+  "central_park": {
+    "name": "Central Park",
+    "center": [600, 170],
+    "radius": 95,
+    "rent": 18.0,
+    "demand_base": 0.95,
+    "crowd": { "customer_family": 4, "customer_kid": 3, "customer_tourist": 3, "customer_cyclist": 2 },
+    "tint": [90, 170, 90],
+    "blurb": "Strollers and joggers. Cheap curb, weekend crowds."
+  },
+  "upper_west": {
+    "name": "Upper West Side",
+    "center": [492, 214],
+    "radius": 80,
+    "rent": 28.0,
+    "demand_base": 0.95,
+    "crowd": { "customer_senior": 3, "customer_family": 3, "customer_student": 2, "customer_cyclist": 1 },
+    "tint": [130, 160, 200],
+    "blurb": "Quiet residential blocks. Steady, never frantic."
+  },
+  "upper_east": {
+    "name": "Upper East Side",
+    "center": [682, 250],
+    "radius": 85,
+    "rent": 34.0,
+    "demand_base": 0.95,
+    "crowd": { "customer_senior": 3, "customer_business": 3, "customer_tourist": 2, "customer_family": 1 },
+    "tint": [170, 150, 200],
+    "blurb": "Old money. Polite queues, thin lunch rush."
+  },
+  "midtown": {
+    "name": "Midtown",
+    "center": [524, 372],
+    "radius": 88,
+    "rent": 55.0,
+    "demand_base": 1.1,
+    "crowd": { "customer_business": 5, "customer_tourist": 3, "customer_foodie": 2, "customer_family": 1 },
+    "tint": [240, 190, 90],
+    "blurb": "Office towers. Priciest curb in the city, brutal lunch rush."
+  },
+  "hells_kitchen": {
+    "name": "Hell's Kitchen",
+    "center": [424, 372],
+    "radius": 70,
+    "rent": 30.0,
+    "demand_base": 1.0,
+    "crowd": { "customer_student": 3, "customer_construction": 3, "customer_foodie": 2, "customer_tourist": 1 },
+    "tint": [220, 130, 90],
+    "blurb": "Crews, theatres and cheap eats. Grinds all day."
+  },
+  "union_sq": {
+    "name": "Union Sq / Flatiron",
+    "center": [470, 456],
+    "radius": 70,
+    "rent": 44.0,
+    "demand_base": 1.08,
+    "crowd": { "customer_foodie": 4, "customer_student": 3, "customer_tourist": 2, "customer_senior": 1 },
+    "tint": [230, 160, 110],
+    "blurb": "Greenmarket crowds. Foodies who know what they want."
+  },
+  "village_soho": {
+    "name": "Village / SoHo",
+    "center": [442, 512],
+    "radius": 66,
+    "rent": 38.0,
+    "demand_base": 1.02,
+    "crowd": { "customer_student": 4, "customer_foodie": 3, "customer_cyclist": 2, "customer_tourist": 1 },
+    "tint": [200, 140, 180],
+    "blurb": "Students and shoppers. Late, loose lunch hours."
+  },
+  "lower_east": {
+    "name": "Lower East Side",
+    "center": [520, 500],
+    "radius": 62,
+    "rent": 26.0,
+    "demand_base": 0.98,
+    "crowd": { "customer_student": 4, "customer_foodie": 2, "customer_construction": 2, "customer_cyclist": 1 },
+    "tint": [180, 120, 150],
+    "blurb": "Cheap rent, scrappy crowd, generous tippers late."
+  },
+  "fidi": {
+    "name": "Financial District",
+    "center": [440, 566],
+    "radius": 72,
+    "rent": 46.0,
+    "demand_base": 1.06,
+    "crowd": { "customer_business": 5, "customer_construction": 2, "customer_tourist": 2 },
+    "tint": [120, 180, 210],
+    "blurb": "Suits on the clock. Vicious 12-to-2, dead by four."
+  },
+  "brooklyn": {
+    "name": "Downtown Brooklyn",
+    "center": [770, 630],
+    "radius": 130,
+    "rent": 20.0,
+    "demand_base": 0.92,
+    "crowd": { "customer_construction": 4, "customer_student": 3, "customer_cyclist": 2, "customer_family": 1 },
+    "tint": [150, 190, 130],
+    "blurb": "Cheapest curb going. Sparse, but it's yours."
+  },
+  "queens_lic": {
+    "name": "Long Island City",
+    "center": [840, 440],
+    "radius": 120,
+    "rent": 16.0,
+    "demand_base": 0.9,
+    "crowd": { "customer_construction": 4, "customer_family": 2, "customer_senior": 2, "customer_student": 1 },
+    "tint": [170, 200, 160],
+    "blurb": "Warehouses and commuters. Quiet, but almost free."
+  }
+}

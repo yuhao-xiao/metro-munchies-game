@@ -1,8 +1,11 @@
 """Entry point: build the Game, seed RunState from day 1, run the day loop.
 
 Run with:  python game/main.py
+           python game/main.py --edit    (dev street-graph editor)
 (sys.path[0] becomes game/, so `import engine` / `import scenes` resolve.)
 """
+
+import sys
 
 import content
 import settings
@@ -27,7 +30,11 @@ def main() -> None:
     game.audio.play_music(BGM_PATH)  # loops for the whole session, across every scene
 
     run = build_run()
-    game.scenes.push(TitleScene(game, run))
+    if "--edit" in sys.argv:
+        from scenes.graph_editor_scene import GraphEditorScene
+        game.scenes.push(GraphEditorScene(game, run))
+    else:
+        game.scenes.push(TitleScene(game, run))
     game.run()
 
 

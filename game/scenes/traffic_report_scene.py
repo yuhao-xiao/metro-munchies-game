@@ -9,7 +9,7 @@ choosing tomorrow's parking spot.
 
 import pygame
 
-import content
+import hoods
 import map_view as mv
 import traffic
 import traffic_view as tv
@@ -27,27 +27,25 @@ DETAIL_STRIP = (10, 500, 780, 92)
 class TrafficReportScene(GameScene):
     def __init__(self, game, run, day=None, data=None):
         super().__init__(game, run)
-        self.locations = content.locations()
+        self.hoods = hoods.all_hoods()
         self.data = data if data is not None else tv.data_from_run(run)
         days = self.data.days
         want = day if day is not None else run.day
         self.day = want if want in self.data.history else (days[-1] if days else want)
-        self.sel_loc = run.location_id or next(iter(self.locations))
         self.graph = traffic.load_graph()
-        self.anchor = {lid: tuple(self.graph.pos[self.graph.location_anchor[lid]])
-                       for lid in self.locations}
+        self.sel_hood = hoods.hood_at(run.park_pos) if run.park_pos \
+            else next(iter(self.hoods))
         self.map_img = mv.load_map(game.assets)
         self.cam = mv.Camera(MAP_PANEL, mv.world_size())
-        self.cam.focus(self._loc_bbox())
+        self.cam.focus(self._street_bbox())
         self.view = tv.TrafficView(self.data, self.day, seed=run.seed)
         self.t = 0.0
-        self._phase = tv.pin_phases(self.locations)
         self._drag = None
 
     # ---- geometry ----
-    def _loc_bbox(self):
-        xs = [p[0] for p in self.anchor.values()]
-        ys = [p[1] for p in self.anchor.values()]
+    def _street_bbox(self):
+        xs = [p[0] for line in self.graph.polylines for p in line]
+        ys = [p[1] for line in self.graph.polylines for p in line]
         return (min(xs), min(ys), max(xs), max(ys))
 
     def _back_rect(self):
@@ -65,13 +63,13 @@ class TrafficReportScene(GameScene):
     def _track_rect(self):
         return pygame.Rect(SCRUB_PANEL[0] + 52, SCRUB_PANEL[1] + 16, 610, 8)
 
-    def _pin_center(self, lid):
-        sx, sy = self.cam.world_to_screen(*self.anchor[lid])
+    def _hood_center(self, hid):
+        sx, sy = self.cam.world_to_screen(*self.hoods[hid]["center"])
         return (int(sx), int(sy))
 
-    def _pin_rect(self, lid):
-        cx, cy = self._pin_center(lid)
-        return pygame.Rect(cx - 10, cy - 10, 20, 20)
+    def _hood_rect(self, hid):
+        cx, cy = self._hood_center(hid)
+        return pygame.Rect(cx - 26, cy - 14, 52, 28)
 
     # ---- input ----
     def on_input(self, input_state):
@@ -122,9 +120,9 @@ class TrafficReportScene(GameScene):
             self._drag["last"] = pos
         elif release:
             if self._drag is not None and self._drag["moved"] < 6:
-                for lid in self.locations:
-                    if self._pin_rect(lid).collidepoint(self._drag["start"]):
-                        self.sel_loc = lid
+                for hid in self.hoods:
+                    if self._hood_rect(hid).collidepoint(self._drag["start"]):
+                        self.sel_hood = hid
             self._drag = None
             self.view.scrubber.dragging = False
 
@@ -171,15 +169,24 @@ class TrafficReportScene(GameScene):
         scrim = pygame.Surface((MAP_PANEL[2], MAP_PANEL[3]), pygame.SRCALPHA)
         scrim.fill((6, 8, 16, 95))
         surface.blit(scrim, (MAP_PANEL[0], MAP_PANEL[1]))
+        tv.draw_street_graph(surface, self.graph, self.cam.transform(),
+                             color=tv.STREET_DIM)
         self.view.draw(surface, self.cam.transform())
-        for lid in self.locations:
-            loc = self.locations[lid]
-            sel = lid == self.sel_loc
-            parked = lid == self.run.location_id
-            tv.draw_spot_pin(surface, a, loc["name"], self._pin_center(lid),
-                             self.t, self._phase[lid], selected=sel, parked=parked,
-                             contested=loc.get("rival_contested", False),
-                             scale=0.8, label=sel or parked)
+        s, _, _ = self.cam.transform()
+        for hid, h in self.hoods.items():
+            cx, cy = self._hood_center(hid)
+            sel = hid == self.sel_hood
+            r = max(6, int(h["radius"] * s))
+            layer = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(layer, (*h["tint"], 60 if sel else 26), (r, r), r)
+            pygame.draw.circle(layer, (*h["tint"], 150 if sel else 70), (r, r), r, 2)
+            surface.blit(layer, (cx - r, cy - r))
+            ui.text(surface, a, h["name"], (cx, cy - 6), size=11,
+                    color=ui.ACCENT if sel else ui.DIM, center=True)
+        if self.run.park_pos:
+            tv.draw_spot_pin(surface, a, "your truck",
+                             self.cam.world_to_screen(*self.run.park_pos),
+                             self.t, parked=True, scale=0.8, label=True)
         surface.set_clip(prev_clip)
         pygame.draw.rect(surface, ui.DIM, MAP_PANEL, width=1)
         # weather / events for the viewed day
@@ -194,43 +201,45 @@ class TrafficReportScene(GameScene):
         a = self.game.assets
         px, py, pw, ph = TREND_PANEL
         ui.panel(surface, TREND_PANEL, ui.PANEL, border=ui.DIM)
-        ui.text(surface, a, "TREND (last 7 days)", (px + 12, py + 8), size=13, color=ui.DIM)
-        trends = {lid: traffic.location_trend(self.data.history, lid, days=7,
-                                              end_day=self.day)
-                  for lid in self.locations}
+        ui.text(surface, a, "DISTRICT TREND (7 days)", (px + 12, py + 8),
+                size=13, color=ui.DIM)
+        trends = {hid: traffic.hood_trend(self.data.history, hid, days=7,
+                                          end_day=self.day)
+                  for hid in self.hoods}
         vmax = max((f for t in trends.values() for _, f in t), default=1.0) or 1.0
-        y = py + 32
-        for lid in self.locations:
-            sel = lid == self.sel_loc
+        # busiest districts first — the report should answer "where to go next"
+        order = sorted(self.hoods, key=lambda h: -(trends[h][-1][1] if trends[h] else 0))
+        y = py + 30
+        for hid in order[:6]:
+            sel = hid == self.sel_hood
             col = ui.ACCENT if sel else ui.DIM
-            ui.text(surface, a, self.locations[lid]["name"][:12], (px + 12, y),
-                    size=12, color=ui.WHITE if sel else ui.DIM)
-            series = [f for _, f in trends[lid]]
-            spark_rect = (px + 150, y - 2, 78, 18)
+            ui.text(surface, a, self.hoods[hid]["name"][:14], (px + 10, y),
+                    size=11, color=ui.WHITE if sel else ui.DIM)
+            series = [f for _, f in trends[hid]]
             if len(series) >= 2:
-                ui.sparkline(surface, spark_rect, series, color=col, vmax=vmax)
+                ui.sparkline(surface, (px + 148, y - 2, 74, 16), series, color=col, vmax=vmax)
             else:
-                ui.text(surface, a, "collecting..", (px + 150, y), size=11, color=ui.DIM)
+                ui.text(surface, a, "collecting..", (px + 148, y), size=10, color=ui.DIM)
             if series:
-                img = a.font(12).render(str(int(series[-1])), True, col)
+                img = a.font(11).render(str(int(series[-1])), True, col)
                 surface.blit(img, img.get_rect(topright=(px + pw - 10, y)))
-            y += 27
+            y += 23
 
     def _render_time_of_day(self, surface):
         a = self.game.assets
         px, py, pw, ph = TOD_PANEL
         ui.panel(surface, TOD_PANEL, ui.PANEL, border=ui.DIM)
         ui.text(surface, a, "TIME OF DAY", (px + 12, py + 8), size=13, color=ui.DIM)
-        ui.text(surface, a, self.locations[self.sel_loc]["name"][:16], (px + 12, py + 26),
+        ui.text(surface, a, self.hoods[self.sel_hood]["name"][:16], (px + 12, py + 26),
                 size=12, color=ui.ACCENT)
-        # vmax across all days for this location -> switching day stays comparable
+        # vmax across all days for this district -> switching day stays comparable
         vmax = 1.0
         for d in self.data.days:
             dt = self.data.day_traffic(d)
-            if dt and self.sel_loc in dt.location_foot:
-                vmax = max(vmax, max(dt.location_foot[self.sel_loc]["by_bucket"]))
+            if dt and self.sel_hood in dt.hood_foot:
+                vmax = max(vmax, max(dt.hood_foot[self.sel_hood]["by_bucket"]))
         dt = self.data.day_traffic(self.day)
-        series = dt.location_foot[self.sel_loc]["by_bucket"]
+        series = dt.hood_foot[self.sel_hood]["by_bucket"]
         chart = (px + 12, py + 48, pw - 24, ph - 92)
         ui.bar_chart(surface, chart, series, color=ui.PANEL_HI, vmax=vmax,
                      highlight=self.view.scrubber.bucket)
@@ -271,8 +280,8 @@ class TrafficReportScene(GameScene):
         px, py, pw, ph = DETAIL_STRIP
         ui.panel(surface, DETAIL_STRIP, ui.PANEL, border=ui.DIM)
         dt = self.data.day_traffic(self.day)
-        foot = dt.location_foot[self.sel_loc]
-        ui.text(surface, a, self.locations[self.sel_loc]["name"], (px + 16, py + 10),
+        foot = dt.hood_foot[self.sel_hood]
+        ui.text(surface, a, self.hoods[self.sel_hood]["name"], (px + 16, py + 10),
                 size=18, color=ui.ACCENT)
         # legend + hint under the name
         ui.heat_legend(surface, a, pygame.Rect(px + 16, py + 44, 150, 12))
@@ -280,12 +289,12 @@ class TrafficReportScene(GameScene):
         ui.text(surface, a, "= pedestrians   ·   scale fixed across days",
                 (px + 186, py + 44), size=11, color=ui.DIM)
 
-        trend = [f for _, f in traffic.location_trend(self.data.history, self.sel_loc,
-                                                      days=7, end_day=self.day)]
+        trend = [f for _, f in traffic.hood_trend(self.data.history, self.sel_hood,
+                                                  days=7, end_day=self.day)]
         avg7 = sum(trend) / len(trend) if trend else foot["total"]
         vs = (foot["total"] / avg7 - 1) * 100 if avg7 else 0.0
         peak_b = foot["by_bucket"].index(max(foot["by_bucket"]))
-        busiest = max(self.locations, key=lambda l: dt.location_foot[l]["total"])
+        busiest = max(self.hoods, key=lambda h: dt.hood_foot[h]["total"])
         cells = [
             ("Day total", f"{int(foot['total'])}", ui.WHITE),
             ("7-day avg", f"{int(avg7)}", ui.WHITE),
@@ -298,5 +307,5 @@ class TrafficReportScene(GameScene):
             ui.text(surface, a, val, (cx, py + 30), size=20, color=col)
             cx += 108
         ui.text(surface, a, f"Busiest {traffic.weekday_label(self.day)}: "
-                f"{self.locations[busiest]['name']}", (px + 16, py + 68),
+                f"{self.hoods[busiest]['name']}", (px + 16, py + 68),
                 size=13, color=ui.WARN)

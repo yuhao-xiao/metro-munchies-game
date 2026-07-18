@@ -70,7 +70,7 @@ def _daytraffic(day, e0_b0):
     flows = [[[0.0, 0.0], [0.0, 0.0]] for _ in range(tv.NUM_BUCKETS)]
     flows[0][0] = [e0_b0, 0.0]
     foot = {"x": {"total": e0_b0, "window": e0_b0, "by_bucket": [0.0] * tv.NUM_BUCKETS}}
-    return DayTraffic(day=day, weather="sunny", events=[], flows=flows, location_foot=foot)
+    return DayTraffic(day=day, weather="sunny", events=[], flows=flows, hood_foot=foot)
 
 
 def test_norm_is_global_across_days():

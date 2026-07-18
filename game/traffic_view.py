@@ -71,6 +71,38 @@ def point_along(poly, cumlens, dist):
 
 
 # --------------------------------------------------------------------------- #
+# the street network, shared by every map scene
+# --------------------------------------------------------------------------- #
+STREET_COLOR = (206, 60, 50)   # bold: the network is the subject
+STREET_DIM = (112, 36, 32)     # recessive: heat is the subject, streets are context
+STREET_EDGE = (58, 16, 14)
+STREET_W_MIN, STREET_W_MAX = 2, 7
+
+
+def street_width(scale: float) -> int:
+    return max(STREET_W_MIN, min(STREET_W_MAX, int(round(1.6 + scale * 2.4))))
+
+
+def draw_street_graph(surface, graph, transform, color=STREET_COLOR, casing=True):
+    """Draw the walkable street network — the same edges the sim walks and the
+    graph editor edits. Every map shows it so the player can see exactly where
+    the truck may park; the heat overlay then lights these lines up by flow.
+    """
+    s, ox, oy = transform
+    w = street_width(s)
+    lines = []
+    for line in graph.polylines:
+        pts = [(int(x * s + ox), int(y * s + oy)) for x, y in line]
+        if len(pts) >= 2:
+            lines.append(pts)
+    if casing:  # dark casing keeps the red legible over bright map colours
+        for pts in lines:
+            pygame.draw.lines(surface, STREET_EDGE, False, pts, w + 2)
+    for pts in lines:
+        pygame.draw.lines(surface, color, False, pts, w)
+
+
+# --------------------------------------------------------------------------- #
 # the animated location pin, shared by every map scene for a consistent look
 # --------------------------------------------------------------------------- #
 def pin_phases(ids) -> dict:
