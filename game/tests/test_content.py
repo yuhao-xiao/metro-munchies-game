@@ -65,16 +65,16 @@ def test_neighborhoods_are_well_formed():
             assert arch in customers, f"{hid} crowd has unknown customer {arch}"
 
 
-def test_levels_reference_real_trucks_suppliers_and_customers():
-    trucks, suppliers, customers = content.trucks(), content.suppliers(), content.customers()
+def test_levels_reference_real_trucks_suppliers_and_service_tuning():
+    trucks, suppliers = content.trucks(), content.suppliers()
     for n in (1, 2, 3):
         d = content.day(n)
         assert d["truck"] in trucks
         assert _exists(d["location_tile"])
         for sid in d["unlocked_suppliers"]:
             assert sid in suppliers
-        for spawn in d["customer_spawns"]:
-            assert spawn["customer"] in customers
+        assert d["walkups_per_hour"] > 0
+        assert "shift_length_s" not in d and "customer_spawns" not in d
 
 
 def test_every_truck_cuisine_can_make_something():
@@ -106,22 +106,31 @@ def test_every_neighborhood_has_parkable_streets():
 
 def test_traffic_nodes_in_bounds_and_typed():
     tm = content.traffic_map()
-    profiles = tm["profiles"]
+    zone_types = content.traffic_profiles()["zone_type_multiplier"]
     ww, wh = tm["meta"]["world_w"], tm["meta"]["world_h"]
     for nid, rec in tm["nodes"].items():
         x, y = rec["pos"]
         assert 0 <= x <= ww and 0 <= y <= wh, f"{nid} out of world bounds"
         kind = rec["kind"]
         if kind == "zone":
-            assert rec["zone"] in profiles, f"{nid} unknown zone"
+            assert rec["zone"] in zone_types, f"{nid} unknown zone"
         elif kind == "subway":
             assert "riders_per_train" in rec and "headway_min" in rec
         elif kind == "bus":
             assert "riders_per_bus" in rec and "headway_min" in rec
         elif kind == "gate":
             assert "walkons_per_hour" in rec
-    for prof in profiles.values():
-        assert set(prof) >= {"morning", "midday", "afternoon", "evening"}
+def test_weekly_traffic_profiles_are_complete():
+    raw = content.traffic_profiles()
+    assert set(raw["day_groups"]) == {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+    for curve in raw["transit"].values():
+        assert len(curve) == 24 and all(v >= 0 for v in curve)
+    for profile in raw["activity_profiles"].values():
+        assert set(profile) == {"weekday", "friday", "saturday", "sunday"}
+        assert all(len(curve) == 24 for curve in profile.values())
+    for hood in content.neighborhoods().values():
+        assert hood["activity_profile"] in raw["activity_profiles"]
+        assert hood["activity_scale"] > 0
 
 
 def test_traffic_map_meta_points_at_a_real_map_image():

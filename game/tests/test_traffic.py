@@ -158,7 +158,7 @@ def test_ensure_history_fills_only_up_to_today_and_prunes():
     assert max(run.traffic_history) == 12
 
 
-def test_spot_stats_bounded_and_busier_kerb_beats_quiet_one():
+def test_spot_stats_bounded_and_busier_curb_beats_quiet_one():
     traffic.reset_caches()
     g = traffic.load_graph()
     run = RunState(day=3, seed=1234)
@@ -230,7 +230,51 @@ def test_sample_edges_biases_to_busy_edges():
 
 
 def test_bucket_and_weekday_labels():
-    assert traffic.bucket_label(0) == "07:00"
-    assert traffic.bucket_label(16) == "11:00"
+    assert traffic.NUM_BUCKETS == 96
+    assert traffic.bucket_label(0) == "00:00"
+    assert traffic.bucket_label(44) == "11:00"
+    assert traffic.bucket_label(95) == "23:45"
     assert traffic.weekday_label(1) == "Mon"
     assert traffic.weekday_label(6) == "Sat"
+
+
+def test_shift_clock_is_proportional_and_rolls_over_midnight():
+    assert traffic.real_shift_seconds(600) == 180
+    assert traffic.real_shift_seconds(60) == 18
+    day, minute = traffic.shift_clock(5, 22 * 60, 6 * 60, 54)
+    assert (day, minute) == (6, 60)  # halfway: Saturday 01:00
+    refs = traffic.shift_bucket_refs(5, 22 * 60, 6 * 60)
+    assert refs[0] == (5, 88)
+    assert refs[-1] == (6, 15)
+
+
+def test_full_day_has_overnight_flow_and_saturday_nightlife_uplift():
+    g, routes = _graph_routes()
+    mon = traffic.simulate_day(g, routes, 1, 1234, weather="sunny", events=[])
+    sat = traffic.simulate_day(g, routes, 6, 1234, weather="sunny", events=[])
+    assert mon.hood_foot["lower_east"]["by_bucket"][4] > 0  # 01:00
+    assert sat.hood_foot["lower_east"]["by_bucket"][4] > \
+        mon.hood_foot["lower_east"]["by_bucket"][4]
+
+
+def test_selected_window_changes_spot_traffic():
+    traffic.reset_caches()
+    g = traffic.load_graph()
+    run = RunState(day=1, seed=1234)
+    traffic.ensure_history(run)
+    pos = traffic.snap_to_street(g, content.neighborhoods()["fidi"]["center"])[0]
+    lunch = traffic.foot_for_shift(run.traffic_history, g, pos, 1, 11 * 60, 120)
+    night = traffic.foot_for_shift(run.traffic_history, g, pos, 1, 2 * 60, 120)
+    assert lunch["total"] > night["total"]
+
+
+def test_shift_reference_is_reused_while_dragging_truck():
+    traffic.reset_caches()
+    g = traffic.load_graph()
+    run = RunState(day=1, seed=1234)
+    traffic.ensure_history(run)
+    traffic.spot_stats(run.traffic_history, g, g.pos[0], 1, 11 * 60, 600)
+    cached = len(traffic._shift_ref_cache)
+    traffic.spot_stats(run.traffic_history, g, g.pos[-1], 1, 11 * 60, 600)
+    assert cached == 1
+    assert len(traffic._shift_ref_cache) == cached
