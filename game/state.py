@@ -41,7 +41,7 @@ class DayTraffic:
     events: list  # [{"type": "station_closure"|"parade", "node": id, "label": str}]
     # flows[bucket][edge_index] = [forward_count, reverse_count]
     flows: list
-    # neighborhood id -> {"total": f, "window": f (lunch rush), "by_bucket": [48 floats]}
+    # neighborhood id -> {"total": f, "window": legacy lunch slice, "by_bucket": [96 floats]}
     # (a free-form spot's own foot traffic is derived from `flows` on demand)
     hood_foot: dict
 
@@ -49,6 +49,10 @@ class DayTraffic:
 @dataclass
 class RunState:
     day: int = 1
+    # Player-selected service window. Times are minutes after local midnight;
+    # duration is changed in 30-minute steps and may carry into the next day.
+    work_start_min: int = 11 * 60
+    work_duration_min: int = 10 * 60
     cash: float = 200.0
     reputation: float = 3.0  # 0..5 stars, nudged by served/lost customers
     truck_id: str = "truck_burger"

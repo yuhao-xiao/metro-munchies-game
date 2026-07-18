@@ -122,7 +122,7 @@ def test_camera_follows_the_chef_and_clamps_to_the_world():
     from scenes import supply_scene as ss
     from scenes.supply_scene import SupplyScene
 
-    run = RunState(day=1, seed=1, location_id="midtown_plaza")
+    run = RunState(day=1, seed=1)
     scene = SupplyScene(FakeGame(), run)
 
     start_x = scene.camera.x

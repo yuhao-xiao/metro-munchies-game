@@ -151,7 +151,7 @@ def snap(nodes, road, radius=20):
 # rather loop a whole block than step over a 2px gap in the raster — that is what
 # produced 5-7x detours that read on the map as a stray second network.
 COST_ROAD, COST_NEAR, COST_LAND, COST_WATER = 1.0, 3.0, 12.0, 400.0
-COST_LAND_RELAXED = 2.5   # fallback grid: keep off the water, stop fussing about kerbs
+COST_LAND_RELAXED = 2.5   # fallback grid: keep off the water, stop fussing about curbs
 MAX_DETOUR = 2.2          # routed length / straight-line length before we retry
 
 

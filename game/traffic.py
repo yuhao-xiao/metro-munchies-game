@@ -11,7 +11,8 @@ flow layers all reuse one cached route table:
 
   1. inbound   — subway/bus/gate arrivals fan out to attraction zones,
   2. lunch      — office zones send a midday out-and-back to food/park zones,
-  3. homebound — in the evening zones drain back toward the transit sources.
+  3. outbound   — zones return cohorts to transit throughout the day,
+  4. local      — meal, recreation and nightlife trips move zone-to-zone.
 
 Route choice is NOT pure shortest path (that funnels everyone onto one street):
 each origin has K=3 cached Dijkstra variants over jittered edge weights, and
@@ -34,12 +35,13 @@ import hoods
 from state import DayTraffic
 
 # ---- time grid ----
-NUM_BUCKETS = 48
+NUM_BUCKETS = 96
 BUCKET_MIN = 15
-DAY_START_HOUR = 7  # 07:00 .. 19:00 in 15-min buckets
-# lunch rush: 11:00 (bucket 16) .. 14:15 (bucket 29, exclusive)
-LUNCH_START, LUNCH_END = 16, 29
-EVENING_START = 36  # 16:00
+DAY_START_HOUR = 0
+# Kept as report annotations; gameplay demand uses the selected work window.
+LUNCH_START, LUNCH_END = 44, 57  # 11:00 .. 14:15
+MAX_WORK_MIN = 10 * 60
+REAL_SECONDS_AT_MAX_SHIFT = 180.0
 
 # ---- routing ----
 K_VARIANTS = 3
@@ -50,9 +52,8 @@ JITTER_LO, JITTER_HI = 0.85, 1.30
 KEEP_DAYS = 10
 
 # ---- demand coupling ----
-DEMAND_RECENCY = (0.6, 0.25, 0.15)  # weights for (today, yesterday, 2 days ago)
 DEMAND_LO, DEMAND_HI = 0.80, 1.40
-CONTESTED_RATIO = 1.45  # prime kerbs draw rival trucks that split the queue
+CONTESTED_RATIO = 1.45  # prime curbs draw rival trucks that split the queue
 SPOT_RADIUS = 70.0      # how far a spot "reaches" for passing foot traffic
 
 _INF = float("inf")
@@ -78,6 +79,9 @@ class TrafficGraph:
 
 _graph: TrafficGraph | None = None
 _routes: dict = {}
+_shift_ref_cache: dict = {}
+_bucket_ref_cache: dict = {}
+_node_weights_cache: dict = {}
 
 
 def reset_caches() -> None:
@@ -85,7 +89,50 @@ def reset_caches() -> None:
     global _graph
     _graph = None
     _routes.clear()
-    _ref_cache.clear()
+    _shift_ref_cache.clear()
+    _bucket_ref_cache.clear()
+    _node_weights_cache.clear()
+
+
+def real_shift_seconds(duration_min: int) -> float:
+    """Wall-clock duration for a selected shift (10 game hours == 3 minutes)."""
+    duration = max(60, min(MAX_WORK_MIN, int(duration_min)))
+    return REAL_SECONDS_AT_MAX_SHIFT * duration / MAX_WORK_MIN
+
+
+def shift_clock(day: int, start_min: int, duration_min: int, elapsed_s: float):
+    """Return (campaign day, minute-of-day) at a point in a compressed shift."""
+    real_len = real_shift_seconds(duration_min)
+    frac = max(0.0, min(1.0, elapsed_s / real_len if real_len else 1.0))
+    absolute = (day - 1) * 1440 + int(start_min) + frac * int(duration_min)
+    absolute = int(absolute)
+    return absolute // 1440 + 1, absolute % 1440
+
+
+def shift_bucket_refs(day: int, start_min: int, duration_min: int) -> list[tuple[int, int]]:
+    """Chronological (day, bucket) pairs touched by a 15-minute-aligned shift."""
+    start = (day - 1) * 1440 + int(start_min)
+    count = max(1, math.ceil(int(duration_min) / BUCKET_MIN))
+    refs = []
+    for i in range(count):
+        absolute = start + i * BUCKET_MIN
+        refs.append((absolute // 1440 + 1, (absolute % 1440) // BUCKET_MIN))
+    return refs
+
+
+def format_clock(minute_of_day: int) -> str:
+    minute = int(minute_of_day) % 1440
+    h, m = divmod(minute, 60)
+    suffix = "AM" if h < 12 else "PM"
+    shown = h % 12 or 12
+    return f"{shown}:{m:02d} {suffix}"
+
+
+def shift_label(day: int, start_min: int, duration_min: int) -> str:
+    end_abs = (day - 1) * 1440 + start_min + duration_min
+    end_day, end_min = end_abs // 1440 + 1, end_abs % 1440
+    return (f"{weekday_label(day)} {format_clock(start_min)} - "
+            f"{weekday_label(end_day)} {format_clock(end_min)}")
 
 
 # --------------------------------------------------------------------------- #
@@ -125,7 +172,7 @@ def snap_to_street(graph: TrafficGraph, pos):
     """Nearest point on the street network -> (world_pos, edge_idx, distance).
 
     This is what makes free-form parking feel solid: the player drags anywhere
-    and the truck sticks to the kerb of the closest street.
+    and the truck sticks to the curb of the closest street.
     """
     best = (_INF, None, None)
     for ei, line in enumerate(graph.polylines):
@@ -141,19 +188,66 @@ def foot_at(day_traffic: DayTraffic, graph: TrafficGraph, pos, radius: float = 7
     Each street within `radius` contributes its flow, weighted down with
     distance — so a spot's worth is the crowd that actually walks past it.
     """
-    by_bucket = [0.0] * NUM_BUCKETS
-    for ei, line in enumerate(graph.polylines):
-        d, _ = _dist_to_edge(line, pos)
-        if d >= radius:
-            continue
-        w = 1.0 - d / radius
-        for b in range(NUM_BUCKETS):
-            f = day_traffic.flows[b][ei]
-            by_bucket[b] += (f[0] + f[1]) * w
-    by_bucket = [round(v, 2) for v in by_bucket]
+    weights = _spot_edge_weights(graph, pos, radius)
+    by_bucket = [
+        round(sum((day_traffic.flows[b][ei][0] + day_traffic.flows[b][ei][1]) * w
+                  for ei, w in weights), 2)
+        for b in range(NUM_BUCKETS)
+    ]
     return {"total": round(sum(by_bucket), 2),
             "window": round(sum(by_bucket[LUNCH_START:LUNCH_END]), 2),
             "by_bucket": by_bucket}
+
+
+def _spot_edge_weights(graph: TrafficGraph, pos, radius: float = SPOT_RADIUS) -> list:
+    """Nearby edge weights for one position; geometry is evaluated only once."""
+    weights = []
+    for ei, line in enumerate(graph.polylines):
+        d, _ = _dist_to_edge(line, pos)
+        if d < radius:
+            weights.append((ei, 1.0 - d / radius))
+    return weights
+
+
+def _weighted_bucket(day_traffic: DayTraffic, weights: list, bucket: int) -> float:
+    return round(sum(
+        (day_traffic.flows[bucket][ei][0] + day_traffic.flows[bucket][ei][1]) * w
+        for ei, w in weights
+    ), 2)
+
+
+def _node_edge_weights(graph: TrafficGraph) -> list[list]:
+    key = id(graph)
+    if key not in _node_weights_cache:
+        _node_weights_cache[key] = [_spot_edge_weights(graph, p) for p in graph.pos]
+    return _node_weights_cache[key]
+
+
+def foot_for_shift(history: dict, graph: TrafficGraph, pos, day: int,
+                   start_min: int, duration_min: int) -> dict:
+    """Passing flow at a spot over an exact selected window, including midnight."""
+    weights = _spot_edge_weights(graph, pos)
+    values = []
+    for d, b in shift_bucket_refs(day, start_min, duration_min):
+        dt = history.get(d)
+        values.append(_weighted_bucket(dt, weights, b) if dt else 0.0)
+    return {"total": round(sum(values), 2), "by_bucket": values}
+
+
+def shift_flow_profile(history: dict, graph: TrafficGraph, pos, day: int,
+                       start_min: int, duration_min: int) -> list[dict]:
+    """Quarter-hour passing-flow ratios used to schedule service walk-ups."""
+    weights = _spot_edge_weights(graph, pos)
+    out = []
+    for i, (d, b) in enumerate(shift_bucket_refs(day, start_min, duration_min)):
+        dt = history.get(d)
+        if not dt:
+            out.append({"offset_min": i * BUCKET_MIN, "flow": 0.0, "ratio": 0.0})
+            continue
+        flow = _weighted_bucket(dt, weights, b)
+        ref = _bucket_reference(dt, graph, b)
+        out.append({"offset_min": i * BUCKET_MIN, "flow": flow, "ratio": flow / ref})
+    return out
 
 
 def hood_foot(day_traffic, graph: TrafficGraph) -> dict:
@@ -168,21 +262,36 @@ def hood_foot(day_traffic, graph: TrafficGraph) -> dict:
     return out
 
 
-_ref_cache: dict = {}
-
-
-def spot_reference(day_traffic: DayTraffic, graph: TrafficGraph) -> float:
-    """Benchmark 'decent pitch' foot traffic for a day: the 70th percentile of
-    what you'd get standing at each intersection. Demand is judged against this,
-    so the scale holds no matter where the player parks."""
-    key = (id(day_traffic), day_traffic.day)
-    if key in _ref_cache:
-        return _ref_cache[key]
-    vals = sorted(foot_at(day_traffic, graph, p)["window"] for p in graph.pos)
-    ref = vals[int(len(vals) * 0.7)] if vals else 1.0
-    ref = max(1.0, ref)
-    _ref_cache[key] = ref
+def spot_reference_shift(history: dict, graph: TrafficGraph, day: int,
+                         start_min: int, duration_min: int) -> float:
+    refs = shift_bucket_refs(day, start_min, duration_min)
+    key = (id(graph), tuple((id(history.get(d)), b) for d, b in refs))
+    if key in _shift_ref_cache:
+        return _shift_ref_cache[key]
+    vals = []
+    for weights in _node_edge_weights(graph):
+        total = 0.0
+        for d, b in refs:
+            dt = history.get(d)
+            total += _weighted_bucket(dt, weights, b) if dt else 0.0
+        vals.append(total)
+    vals.sort()
+    ref = max(1.0, vals[int(len(vals) * 0.7)] if vals else 1.0)
+    _shift_ref_cache[key] = ref
     return ref
+
+
+def _bucket_reference(day_traffic: DayTraffic, graph: TrafficGraph, bucket: int) -> float:
+    key = (id(graph), id(day_traffic), bucket)
+    if key not in _bucket_ref_cache:
+        vals = sorted(
+            _weighted_bucket(day_traffic, weights, bucket)
+            for weights in _node_edge_weights(graph)
+        )
+        _bucket_ref_cache[key] = max(
+            1.0, vals[int(len(vals) * 0.7)] if vals else 1.0
+        )
+    return _bucket_ref_cache[key]
 
 
 # --------------------------------------------------------------------------- #
@@ -195,7 +304,7 @@ def validate_graph(raw: dict) -> list[str]:
     """
     problems: list[str] = []
     nodes = raw.get("nodes", {})
-    profiles = raw.get("profiles", {})
+    zone_types = set(content.traffic_profiles()["zone_type_multiplier"])
 
     for e in raw.get("edges", []):
         a, b = e.get("a"), e.get("b")
@@ -212,7 +321,7 @@ def validate_graph(raw: dict) -> list[str]:
         x, y = rec["pos"]
         if not (0 <= x <= ww and 0 <= y <= wh):
             problems.append(f"node {nid} pos {rec['pos']} outside world {ww}x{wh}")
-        if rec.get("kind") == "zone" and rec.get("zone") not in profiles:
+        if rec.get("kind") == "zone" and rec.get("zone") not in zone_types:
             problems.append(f"zone {nid} has unknown profile {rec.get('zone')}")
 
     return problems
@@ -377,28 +486,27 @@ def roll_events(graph: TrafficGraph, rng: random.Random) -> list:
 # --------------------------------------------------------------------------- #
 # The per-day batch simulation
 # --------------------------------------------------------------------------- #
-def _daypart(b: int) -> str:
-    if b < 12:
-        return "morning"
-    if b < 24:
-        return "midday"
-    if b < EVENING_START:
-        return "afternoon"
-    return "evening"
-
-
 def _bell(b: float, c: float, w: float) -> float:
     return math.exp(-((b - c) / w) ** 2)
 
 
-def _arrival_mult(kind: str, b: int, weekend: bool) -> float:
+def _day_key(day: int) -> str:
+    return ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[(day - 1) % 7]
+
+
+def _day_group(day: int) -> str:
+    profiles = content.traffic_profiles()
+    return profiles["day_groups"][_day_key(day)]
+
+
+def _arrival_mult(kind: str, b: int, day: int) -> float:
+    """Transit/gate arrivals. Gates are flatter; buses carry a little less."""
+    curve = content.traffic_profiles()["transit"][_day_group(day)]
+    m = curve[min(23, b // 4)]
     if kind == "gate":
-        m = 0.55 + 0.35 * _bell(b, 7, 5.5) + 0.35 * _bell(b, 42, 5.5)
-    else:
-        peak = 1.0 if kind == "subway" else 0.8
-        m = 0.22 + peak * _bell(b, 7, 3.5) + peak * 0.85 * _bell(b, 42, 4.2)
-    if weekend:  # commute rush flattens on weekends
-        m = 0.35 + 0.55 * (m - 0.22)
+        return 0.45 + 0.65 * m
+    if kind == "bus":
+        return 0.78 * m
     return m
 
 
@@ -414,16 +522,20 @@ def _source_base(graph: TrafficGraph, idx: int) -> float:
     return 0.0
 
 
-def _zone_mult(ztype: str, weekend: bool, weather: str) -> float:
-    m = 1.0
-    if weekend:
-        m *= {"office": 0.3, "park": 1.5, "tourist": 1.4,
-              "residential": 1.1, "food": 1.0}.get(ztype, 1.0)
+def _activity_mult(graph: TrafficGraph, z: int, b: int, day: int, weather: str) -> float:
+    """Hourly attraction of a zone from its district character and land use."""
+    rec = graph.nodes[graph.node_ids[z]]
+    ztype = rec["zone"]
+    hood = hoods.hood_of(graph.pos[z])
+    profiles = content.traffic_profiles()
+    curve = profiles["activity_profiles"][hood["activity_profile"]][_day_group(day)]
+    m = curve[min(23, b // 4)] * hood.get("activity_scale", 1.0)
+    m *= profiles["zone_type_multiplier"].get(ztype, 1.0)
     if weather == "rain":
         m *= {"park": 0.5, "tourist": 0.6, "food": 0.9}.get(ztype, 1.0)
     elif weather == "sunny":
         m *= {"park": 1.1, "tourist": 1.1}.get(ztype, 1.0)
-    return m
+    return max(0.01, m)
 
 
 def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
@@ -438,7 +550,6 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
     if events is None:
         events = roll_events(graph, rng)
 
-    weekend = (day - 1) % 7 >= 5
     dist = routes["dist"]
     paths = routes["paths"]
     minutes = graph.minutes
@@ -475,23 +586,22 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
             b = min(b0 + int(cum // BUCKET_MIN), NUM_BUCKETS - 1)
         return b
 
-    # --- precompute pruned destination split per (source, daypart) ---
+    # --- precompute pruned destination split per (source, hour) ---
     split_cache: dict = {}
 
-    def dest_split(o: int, part: str) -> list:
-        ckey = (o, part)
+    def dest_split(o: int, bucket: int) -> list:
+        ckey = (o, bucket // 4)
         cached = split_cache.get(ckey)
         if cached is not None:
             return cached
         weights = []
         for z in graph.zones:
             ztype = graph.nodes[graph.node_ids[z]]["zone"]
-            profile = content.traffic_map()["profiles"][ztype][part]
             size = graph.nodes[graph.node_ids[z]]["size"]
             d = dist[o][z]
             if d >= _INF:
                 continue
-            w = (profile * size * _zone_mult(ztype, weekend, weather)
+            w = (_activity_mult(graph, z, bucket, day, weather) * size
                  * parade_boost(z) / (1 + (d / 25) ** 2))
             if w > 0:
                 weights.append((z, w))
@@ -512,10 +622,10 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
             continue
         kind = graph.kinds[s]
         for b in range(NUM_BUCKETS):
-            vol = base * _arrival_mult(kind, b, weekend) * rng.uniform(0.85, 1.15)
+            vol = base * _arrival_mult(kind, b, day) * rng.uniform(0.85, 1.15)
             if vol < 0.5:
                 continue
-            for z, share in dest_split(s, _daypart(b)):
+            for z, share in dest_split(s, b):
                 cnt = vol * share
                 for v in range(K_VARIANTS):
                     cv = cnt * VARIANT_SPLIT[v]
@@ -556,31 +666,52 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
                     arr = walk(o, z, cv, b, v)          # out to lunch
                     walk(z, o, cv, min(arr + 2, NUM_BUCKETS - 1), v)  # back to work
 
-    # --- layer 3: homebound (evening drain toward transit sources) ---
-    home_buckets = list(range(EVENING_START, NUM_BUCKETS))
-    home_bells = [0.35 + 0.8 * _bell(b, 44, 4.5) for b in home_buckets]
-    hb_total = sum(home_bells) or 1.0
+    # --- layer 3: all-day departures back to transit ---
+    # A rolling population produces return trips throughout the day.  A baseline
+    # tied to current activity accounts for people whose inbound leg occurred
+    # before midnight (especially important for Friday/Saturday nightlife).
     exit_sources = [s for s in graph.sources if graph.kinds[s] in ("subway", "gate")]
     for o in graph.zones:
-        evening_pop = sum(zone_in[o][:EVENING_START])
-        home_total = 0.5 * evening_pop  # a share heads home; kept below the lunch pulse
-        if home_total < 1:
-            continue
-        outs = []
-        for s in exit_sources:
-            d = dist[o][s]
-            if d >= _INF:
+        size = graph.nodes[graph.node_ids[o]]["size"]
+        for b in range(NUM_BUCKETS):
+            recent = sum(zone_in[o][max(0, b - 12):b + 1])
+            now = _activity_mult(graph, o, b, day, weather)
+            nxt = _activity_mult(graph, o, min(NUM_BUCKETS - 1, b + 4), day, weather)
+            drain = max(0.0, now - nxt)
+            trips = 0.035 * recent + size * (1.5 * now + 5.0 * drain)
+            if trips < 0.5:
                 continue
-            outs.append((s, _source_base(graph, s) / (1 + (d / 25) ** 2)))
-        otot = sum(w for _, w in outs)
-        if otot <= 0:
-            continue
-        for bi, b in enumerate(home_buckets):
-            trips = home_total * home_bells[bi] / hb_total
+            outs = []
+            for s in exit_sources:
+                d = dist[o][s]
+                if d < _INF:
+                    outs.append((s, _source_base(graph, s) / (1 + (d / 25) ** 2)))
+            otot = sum(w for _, w in outs)
+            if otot <= 0:
+                continue
             for s, w in outs:
                 cnt = trips * w / otot
                 for v in range(K_VARIANTS):
                     walk(o, s, cnt * VARIANT_SPLIT[v], b, v)
+
+    # --- layer 4: local amenity trips between districts ---
+    # Lunch, shopping, parks and nightlife are not simply station-to-zone commutes.
+    # Small cross-zone cohorts keep mixed and nightlife districts active after the
+    # office commute has faded.
+    for b in range(NUM_BUCKETS):
+        for o in graph.zones:
+            origin_activity = _activity_mult(graph, o, b, day, weather)
+            origin_size = graph.nodes[graph.node_ids[o]]["size"]
+            for z, share in dest_split(o, b):
+                if z == o:
+                    continue
+                ztype = graph.nodes[graph.node_ids[z]]["zone"]
+                purpose = 1.8 if ztype == "food" else 1.25 if ztype in ("park", "tourist") else 0.65
+                cnt = origin_size * origin_activity * purpose * share
+                if cnt < 0.15:
+                    continue
+                for v in range(K_VARIANTS):
+                    walk(o, z, cnt * VARIANT_SPLIT[v], b, v)
 
     for b in range(NUM_BUCKETS):
         for f in flows[b]:
@@ -595,37 +726,48 @@ def simulate_day(graph: TrafficGraph, routes: dict, day: int, seed: int,
 # --------------------------------------------------------------------------- #
 # History management + demand coupling
 # --------------------------------------------------------------------------- #
-def ensure_history(run) -> None:
-    """Idempotent: simulate any missing days up to run.day, prune to KEEP_DAYS.
+def ensure_history(run, through_day: int | None = None) -> None:
+    """Idempotent: simulate missing days through today (or an overnight endpoint).
 
     History fills organically — day 1 produces only day 1, so the review UI has
     no trend to show until the player has finished a day.
     """
     graph = load_graph()
     routes = route_table(graph, run.seed)
-    cutoff = max(1, run.day - (KEEP_DAYS - 1))
-    for d in range(cutoff, run.day + 1):
+    through = run.day if through_day is None else max(run.day, through_day)
+    cutoff = max(1, through - (KEEP_DAYS - 1))
+    for d in range(cutoff, through + 1):
         if d not in run.traffic_history:
             run.traffic_history[d] = simulate_day(graph, routes, d, run.seed)
     for d in [d for d in run.traffic_history if d < cutoff]:
         del run.traffic_history[d]
 
 
-def spot_stats(history: dict, graph: TrafficGraph, pos, day: int) -> dict:
-    """How good is this kerb? {'foot','ref','ratio','demand','contested'}.
+def ensure_shift_history(run) -> None:
+    end_day = ((run.day - 1) * 1440 + run.work_start_min + run.work_duration_min) // 1440 + 1
+    ensure_history(run, through_day=end_day)
 
-    `foot` is recent lunch-window traffic walking past the spot, `ref` the same
-    day's benchmark pitch, and `demand` the district's base character scaled by
-    how the spot compares. A spot well above the benchmark draws rival trucks.
+
+def spot_stats(history: dict, graph: TrafficGraph, pos, day: int,
+               start_min: int = 11 * 60, duration_min: int = 195) -> dict:
+    """How good is this curb? {'foot','ref','ratio','demand','contested'}.
+
+    `foot` is traffic walking past during the selected shift, `ref` the same
+    window's benchmark pitch, and `demand` the district's base character scaled
+    by how the spot compares. A spot well above the benchmark draws rival trucks.
     """
     base = hoods.hood_of(pos).get("demand_base", 1.0)
+    # The selected current-day clock window is the primary signal. Previous
+    # same-weekday observations are blended only when available.
+    windows = [(1.0, day), (0.25, day - 7)]
     num = den = rnum = 0.0
-    for w, d in zip(DEMAND_RECENCY, (day, day - 1, day - 2)):
-        dt = history.get(d)
-        if not dt:
+    for w, d in windows:
+        if d < 1 or d not in history:
             continue
-        num += w * foot_at(dt, graph, pos)["window"]
-        rnum += w * spot_reference(dt, graph)
+        foot = foot_for_shift(history, graph, pos, d, start_min, duration_min)["total"]
+        ref = spot_reference_shift(history, graph, d, start_min, duration_min)
+        num += w * foot
+        rnum += w * ref
         den += w
     if den <= 0:
         return {"foot": 0.0, "ref": 0.0, "ratio": 1.0,
@@ -649,7 +791,9 @@ def spot_location(run, graph: TrafficGraph | None = None) -> dict:
                 "demand_multiplier": 1.0, "rival_contested": False, "hood": None}
     hood_id = hoods.hood_at(pos)
     hood = hoods.all_hoods()[hood_id]
-    st = spot_stats(run.traffic_history, graph, pos, run.day)
+    ensure_shift_history(run)
+    st = spot_stats(run.traffic_history, graph, pos, run.day,
+                    run.work_start_min, run.work_duration_min)
     return {"name": hood["name"], "crowd": hood["crowd"],
             "demand_multiplier": st["demand"], "rival_contested": st["contested"],
             "hood": hood_id}
@@ -659,11 +803,15 @@ def spot_location(run, graph: TrafficGraph | None = None) -> dict:
 # UI-facing read helpers
 # --------------------------------------------------------------------------- #
 def bucket_label(b) -> str:
-    """Bucket index -> clock label, e.g. 16 -> '11:00'."""
+    """Bucket index -> 24-hour clock label."""
     b = max(0, min(NUM_BUCKETS - 1, int(b)))
     total = DAY_START_HOUR * 60 + b * BUCKET_MIN
     h, m = divmod(total, 60)
     return f"{h:02d}:{m:02d}"
+
+
+def minute_bucket(minute_of_day: int) -> int:
+    return (int(minute_of_day) % 1440) // BUCKET_MIN
 
 
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -690,7 +838,7 @@ def hood_trend(history: dict, hood_id: str, days: int = 7,
 
 def spot_trend(history: dict, graph: TrafficGraph, pos, days: int = 7,
                end_day: int | None = None, key: str = "window") -> list:
-    """[(day, foot)] ascending for one exact kerb — the parked spot's history."""
+    """[(day, foot)] ascending for one exact curb — the parked spot's history."""
     if not history or pos is None:
         return []
     end = end_day if end_day is not None else max(history)
