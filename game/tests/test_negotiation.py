@@ -124,12 +124,49 @@ def test_customer_ceiling_rises_with_patience_and_budget():
 
 # ---- LLM-voiced supplier negotiation: the deterministic safety clamp ----
 
+def test_extract_unit_offer_from_natural_language():
+    assert neg.extract_unit_offer("how about $2.30") == 2.30
+    assert neg.extract_unit_offer("ill pay you 90 cents") == 0.90
+    assert neg.extract_unit_offer("0.90 cents, final offer") == 0.90
+    assert neg.extract_unit_offer("your competitors are cheaper") is None
+
+
 def test_clamp_rejects_a_proposal_below_floor_mid_negotiation():
     floor = neg.price_floor(SUP, BASE, 10)
     ask = neg.opening_ask(SUP, BASE, 10)
     res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=floor - 0.5, round_num=0)
     assert res["decision"] == "counter"
     assert res["price"] >= floor
+
+
+def test_clamp_never_counters_below_the_buyers_offer():
+    ask = 2.53
+    res = neg.clamp_supplier_offer(
+        SUP,
+        BASE,
+        10,
+        prev_ask=ask,
+        proposed_price=2.25,
+        round_num=0,
+        buyer_offer=2.30,
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+
+
+def test_clamp_keeps_supplier_counter_above_buyers_offer():
+    ask = 2.53
+    res = neg.clamp_supplier_offer(
+        SUP,
+        BASE,
+        10,
+        prev_ask=ask,
+        proposed_price=2.35,
+        round_num=0,
+        buyer_offer=2.30,
+    )
+    assert res["decision"] == "counter"
+    assert 2.30 < res["price"] <= ask
 
 
 def test_clamp_accepts_a_proposal_that_meets_or_beats_the_standing_ask():
@@ -175,3 +212,28 @@ def test_supplier_reaction_clamps_the_llm_proposed_price(monkeypatch):
     assert res["decision"] == "counter"
     assert res["price"] >= floor
     assert res["reply"] == "no can do"
+
+
+def test_supplier_reaction_corrects_downward_llm_counter(monkeypatch):
+    import llm
+
+    monkeypatch.setattr(
+        llm,
+        "supplier_reply",
+        lambda *a, **k: {
+            "reply": "That's fair, but how about $2.25?",
+            "proposed_price": 2.25,
+        },
+    )
+    res = neg.get_supplier_reaction(
+        SUP,
+        BASE,
+        10,
+        prev_ask=2.53,
+        round_num=0,
+        message_history=[],
+        player_message="how about $2.30",
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == 2.30
+    assert "$2.30" in res["reply"]

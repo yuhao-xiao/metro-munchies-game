@@ -220,6 +220,9 @@ __marimo__/
 .streamlit/secrets.toml
 .DS_Store
 
+# local-only notes, not meant to be committed
+/NEGOTIATION_GAPS.md
+
 # pixelart_mcp generated exports
 pixelart_mcp/output/
 

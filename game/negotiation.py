@@ -10,9 +10,20 @@ fair and will concede toward the buyer's offer each round, but never below a
 floor. A firmer (more reliable) supplier holds a higher floor.
 """
 
+import re
+
+
 OPEN_MARKUP = 0.10  # opening ask sits this fraction above fair
 MAX_ROUNDS = 3
 _EPS = 1e-6
+
+_MONEY_RE = re.compile(
+    r"(?ix)"
+    r"\$\s*(\d+(?:\.\d+)?)"
+    r"|(\d+(?:\.\d+)?)\s*(?:dollars?|bucks?|/u|per\s+unit|a\s+unit|unit)"
+    r"|(\d+(?:\.\d+)?)\s*cents?"
+    r"|(\d+\.\d+)"
+)
 
 
 def bulk_discount(supplier: dict, qty: int) -> float:
@@ -123,6 +134,23 @@ def customer_reaction(
 # floor into existence.
 
 
+def extract_unit_offer(message: str) -> float | None:
+    """Best-effort parse of a buyer's per-unit offer from natural language."""
+    prices = []
+    for dollars, unit_price, cents, decimal in _MONEY_RE.findall(message):
+        if dollars:
+            prices.append(float(dollars))
+        elif unit_price:
+            prices.append(float(unit_price))
+        elif cents:
+            val = float(cents)
+            # Players often type "0.90 cents" when they mean "$0.90" in-game.
+            prices.append(val / 100.0 if val > 1.0 else val)
+        elif decimal:
+            prices.append(float(decimal))
+    return round(max(prices), 4) if prices else None
+
+
 def clamp_supplier_offer(
     supplier: dict,
     base_price: float,
@@ -130,6 +158,7 @@ def clamp_supplier_offer(
     prev_ask: float,
     proposed_price: float,
     round_num: int,
+    buyer_offer: float | None = None,
 ) -> dict:
     """Force an LLM-proposed price into a legal decision.
 
@@ -140,6 +169,21 @@ def clamp_supplier_offer(
     spent and the proposal never cleared the floor.
     """
     floor = price_floor(supplier, base_price, qty)
+
+    if buyer_offer is not None and buyer_offer >= prev_ask - _EPS:
+        return {"decision": "accept", "price": round(prev_ask, 2)}
+
+    if buyer_offer is not None and round_num + 1 >= MAX_ROUNDS:
+        if buyer_offer >= floor - _EPS:
+            return {"decision": "accept", "price": round(buyer_offer, 2)}
+        return {"decision": "walk", "price": round(floor, 2)}
+
+    if buyer_offer is not None and buyer_offer >= floor - _EPS:
+        if proposed_price <= buyer_offer + _EPS:
+            return {"decision": "accept", "price": round(buyer_offer, 2)}
+        min_counter = min(prev_ask, round(buyer_offer + 0.01, 4))
+        clamped = min(prev_ask, max(min_counter, proposed_price))
+        return {"decision": "counter", "price": round(clamped, 4)}
 
     if proposed_price >= prev_ask - _EPS:
         return {"decision": "accept", "price": round(prev_ask, 2)}
@@ -177,9 +221,19 @@ def get_supplier_reaction(
 
     fair = fair_unit_price(supplier, base_price, qty)
     floor = price_floor(supplier, base_price, qty)
+    buyer_offer = extract_unit_offer(player_message)
     voiced = llm.supplier_reply(
         supplier, fair, floor, qty, round_num, MAX_ROUNDS, message_history, player_message
     )
-    resolved = clamp_supplier_offer(supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num)
-    return {**resolved, "reply": voiced["reply"]}
-
+    resolved = clamp_supplier_offer(
+        supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer
+    )
+    reply = voiced["reply"]
+    if buyer_offer is not None and abs(voiced["proposed_price"] - resolved["price"]) >= 0.005:
+        if resolved["decision"] == "accept":
+            reply = f"Deal. I can do ${resolved['price']:.2f}/unit."
+        elif resolved["decision"] == "counter":
+            reply = f"I can move, but not that far. I can do ${resolved['price']:.2f}/unit."
+        else:
+            reply = "That's below what I can take. I have to walk away from this one."
+    return {**resolved, "reply": reply}

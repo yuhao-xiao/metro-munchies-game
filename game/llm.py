@@ -77,11 +77,16 @@ def _system_prompt(
         f"deal or walk away.\n\n"
         f"Every turn, call negotiation_move with your in-character reply and the "
         f"per-unit price you're now willing to settle at, using the real scale above. "
-        f"Move toward the buyer's offer over the rounds you have left, but never "
-        f"propose a price below your floor. If this is your last round and the buyer "
-        f"hasn't offered enough, propose your floor and let the reply make clear "
-        f"you're done negotiating. Do not state the fair price, floor, or round count "
-        f"to the buyer directly."
+        f"You are the seller, so optimize your margin while keeping the deal alive: "
+        f"counter lower than your current ask only when the buyer gives a reason or "
+        f"a serious offer, and keep your counter above the buyer's stated offer unless "
+        f"you are accepting that offer. Never propose a price below the buyer's own "
+        f"offer — that would be worse for you than simply accepting. Never propose a "
+        f"price below your floor. If this is your last round and the buyer hasn't "
+        f"offered enough, propose your floor and let the reply make clear you're done "
+        f"negotiating. Be realistic but not hostile: firm, brief, and willing to make "
+        f"a modest concession for a believable buyer. Do not state the fair price, "
+        f"floor, or round count to the buyer directly."
     )
 
 
