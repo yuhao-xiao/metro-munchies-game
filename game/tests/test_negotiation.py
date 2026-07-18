@@ -139,6 +139,16 @@ def test_extract_unit_offer_ignores_comparison_prices():
     assert neg.extract_unit_offer("2.30") == 2.30
 
 
+def test_extract_qty_offer_from_natural_language():
+    assert neg.extract_qty_offer("I'll take 60lb instead if you do $2.75") == 60
+    assert neg.extract_qty_offer("how about 200 units") == 200
+    assert neg.extract_qty_offer("I'll take 60 instead") == 60
+    assert neg.extract_qty_offer("bump it up to 60") == 60
+    assert neg.extract_qty_offer("bump the order to 60") == 60
+    assert neg.extract_qty_offer("make it 60") == 60
+    assert neg.extract_qty_offer("can you do $2.75 a unit") is None
+
+
 def test_clamp_rejects_a_proposal_below_floor_mid_negotiation():
     floor = neg.price_floor(SUP, BASE, 10)
     ask = neg.opening_ask(SUP, BASE, 10)

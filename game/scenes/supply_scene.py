@@ -344,6 +344,27 @@ class SupplyScene(GameScene):
         d["qty"] = max(self._dsupplier()["min_order"], d["qty"] + delta * step)
         self._reset_negotiation()  # new quantity = new terms
 
+    def _apply_qty_offer_in_message(self, msg: str) -> None:
+        """A player can bump the order size mid-chat ("I'll take 60lb instead"),
+        not just via the qty stepper — recompute the qty-dependent ask in place
+        (same bulk-discount math as _adjust_qty) so the LLM negotiates against
+        the real order size instead of narrating a quantity that never actually
+        changes anything. Round count and chat history are left alone (unlike
+        _reset_negotiation) so this can't be abused to reset the supplier's
+        patience by re-typing a quantity every message."""
+        d = self.deal
+        new_qty = neg.extract_qty_offer(msg)
+        min_qty = self._dsupplier()["min_order"]
+        if new_qty is None or new_qty < min_qty or new_qty == d["qty"]:
+            return
+        d["qty"] = new_qty
+        d["ask"] = neg.opening_ask(self._deal_terms_supplier(), self._dbase(), d["qty"])
+        d["opening_ask"] = d["ask"]
+        d["chat"].append((
+            "system",
+            f"Order size updated to {d['qty']} units — their ask is now ${d['ask']:.2f}/unit.",
+        ))
+
     def _send_message(self) -> None:
         d = self.deal
         msg = d["input_text"].strip()
@@ -351,6 +372,7 @@ class SupplyScene(GameScene):
             return
         d["chat"].append(("you", msg))
         d["input_text"] = ""
+        self._apply_qty_offer_in_message(msg)
         d["sending"] = True
         try:
             res = neg.get_supplier_reaction(

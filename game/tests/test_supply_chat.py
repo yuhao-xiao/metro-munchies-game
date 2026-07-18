@@ -181,6 +181,41 @@ def test_walking_away_records_only_one_relationship_hit_per_negotiation():
     assert run.supplier_relationships[sid] == after_first
 
 
+# ---- quantity offered mid-chat actually changes the real order ----
+
+def test_bumping_qty_in_a_chat_message_changes_the_real_order_and_ask(monkeypatch):
+    # produce_farm's min_order is 20 with a bulk tier at 50+ (see content/suppliers.json) —
+    # bumping past that tier mid-chat should lower the per-unit ask, not just narrate it.
+    game = FakeGame()
+    run = RunState(day=1)
+    scene = SupplyScene(game, run)
+    scene.prev_input = InputState.poll()
+    scene._open_deal("produce_farm")
+    scene._pick_ingredient(scene._dsupplier()["sells"][0])
+    ask_at_original_qty = scene.deal["ask"]
+    round_before = scene.deal["round"]
+
+    monkeypatch.setattr(
+        llm, "supplier_reply",
+        lambda *a, **k: {"reply": "Sixty works for me too.", "proposed_price": a[2] + 1},  # a[2] == floor
+    )
+    scene.deal["input_text"] = "I'll take 60 instead if you do a better rate"
+    scene._send_message()
+
+    assert scene.deal["qty"] == 60
+    assert scene.deal["ask"] < ask_at_original_qty
+    assert scene.deal["round"] == round_before  # patience isn't reset by a qty bump
+    assert any("Order size updated to 60" in msg for who, msg in scene.deal["chat"] if who == "system")
+
+
+def test_a_qty_bump_below_min_order_is_ignored():
+    scene, run = _open_first_ingredient()
+    qty_before, ask_before = scene.deal["qty"], scene.deal["ask"]
+    scene._apply_qty_offer_in_message("nah, just 1 unit")
+    assert scene.deal["qty"] == qty_before
+    assert scene.deal["ask"] == ask_before
+
+
 def test_supplier_relationship_changes_the_next_opening_ask():
     scene, run = _open_first_ingredient()
     sid = scene.deal["supplier"]

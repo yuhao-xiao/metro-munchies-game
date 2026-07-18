@@ -48,6 +48,14 @@ _COMPARISON_CONTEXT_RE = re.compile(
     r"they|them|their|last|yesterday|down\s+the\s+street|cheaper|charges?|charged|offered"
     r")\b"
 )
+_QTY_RE = re.compile(
+    r"(?ix)"
+    r"(\d+)\s*(?:lb|lbs|pounds?|units?|x)\b"
+    r"|\b(?:take|order|buy|get)\s+(\d+)\b"
+    r"|\bbump\s+(?:it\s+|the\s+order\s+)?(?:up\s+)?to\s+(\d+)\b"
+    r"|\bmake\s+it\s+(\d+)\b"
+    r"|\b(?:increase|raise)\s+(?:it\s+|the\s+order\s+)?to\s+(\d+)\b"
+)
 
 
 def bulk_discount(supplier: dict, qty: int) -> float:
@@ -257,6 +265,18 @@ def extract_unit_offer(message: str) -> float | None:
     # "last vendor was $2.30, but I can do $2.10" anchored to the player's offer.
     _score, _pos, price = max(candidates, key=lambda item: (item[0], item[1]))
     return round(price, 4)
+
+
+def extract_qty_offer(message: str) -> int | None:
+    """Best-effort parse of a buyer's proposed order size from natural language.
+
+    Catches an explicit unit count ("60lb", "60 units") or a bump-the-order
+    phrasing ("I'll take 60 instead", "bump it to 60"). Returns the largest
+    match if several numbers read as a quantity, or None if nothing does — the
+    caller (SupplyScene) decides whether/how to apply it to the real order.
+    """
+    matches = [int(g) for m in _QTY_RE.finditer(message) for g in m.groups() if g is not None]
+    return max(matches) if matches else None
 
 
 def clamp_supplier_offer(
