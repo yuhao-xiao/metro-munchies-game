@@ -29,7 +29,7 @@ EXPECTED_SIZE = {
     "equipment": (32, 32), "tiles": (32, 32), "ui": (16, 16),
     "characters": (48, 48), "buildings": (64, 64), "trucks": (96, 64),
 }
-VEHICLE_SIZE = {"delivery_van": (48, 32), "cargo_truck": (64, 32)}
+VEHICLE_SIZE = {"delivery_van": (48, 32)}
 
 errors: list[str] = []
 

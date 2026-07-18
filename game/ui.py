@@ -160,6 +160,25 @@ def bar(surface: pygame.Surface, rect, frac: float, color=GOOD, back=PANEL_HI) -
         pygame.draw.rect(surface, color, fill, border_radius=3)
 
 
+def slider(surface: pygame.Surface, rect, frac: float, color=ACCENT) -> None:
+    """A draggable-looking volume slider: filled track + a round handle at `frac`.
+    Drawing only — callers turn mouse position into `frac` via slider_frac_for_x
+    and hold the value themselves (settings live on AudioManager, not here)."""
+    r = pygame.Rect(rect)
+    bar(surface, r, frac, color=color, back=PANEL_HI)
+    knob_x = r.x + int(r.w * max(0.0, min(1.0, frac)))
+    pygame.draw.circle(surface, WHITE, (knob_x, r.centery), r.h // 2 + 5)
+    pygame.draw.circle(surface, color, (knob_x, r.centery), r.h // 2 + 5, width=2)
+
+
+def slider_frac_for_x(rect, x: int) -> float:
+    """Pure: map a mouse x position to the 0..1 fraction along rect's width."""
+    r = pygame.Rect(rect)
+    if r.w == 0:
+        return 0.0
+    return max(0.0, min(1.0, (x - r.x) / r.w))
+
+
 # --------------------------------------------------------------------------- #
 # Charts & the traffic heat ramp (used by the traffic overlay + report)
 # --------------------------------------------------------------------------- #
@@ -261,6 +280,33 @@ def heat_legend(surface, assets, rect, lo="quiet", hi="busy") -> None:
     text(surface, assets, lo, (r.x, r.bottom + 3), size=11, color=DIM)
     img = assets.font(11).render(hi, True, DIM)
     surface.blit(img, img.get_rect(topright=(r.right, r.bottom + 3)))
+
+
+def wrap_text(assets, s: str, size: int, max_w: int) -> list:
+    """Split a string into lines that fit `max_w` pixels at `size`."""
+    font = assets.font(size)
+    lines, cur = [], ""
+    for word in s.split():
+        trial = f"{cur} {word}".strip()
+        if cur and font.size(trial)[0] > max_w:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def text_block(surface, assets, s: str, pos, size: int = 12, color=DIM,
+               max_w: int = 200, line_h: int | None = None) -> int:
+    """Draw wrapped text; returns the y just past the last line."""
+    lh = line_h or size + 3
+    x, y = pos
+    for line in wrap_text(assets, s, size, max_w):
+        text(surface, assets, line, (x, y), size=size, color=color)
+        y += lh
+    return y
 
 
 def just_pressed(prev, cur, key: int) -> bool:

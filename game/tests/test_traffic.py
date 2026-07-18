@@ -3,9 +3,11 @@
 Pure functions over the real content graph + hand-built RunStates. No display.
 """
 
+import math
 import random
 
 import content
+import hoods
 import traffic
 from state import RunState
 
@@ -28,20 +30,36 @@ def test_graph_loads_and_is_connected():
                 stack.append(v)
     assert len(seen) == len(g.node_ids), "graph must be fully connected"
     assert g.sources and g.zones
-    assert set(g.location_edges) == set(content.locations())
+    assert set(g.hood_edges) == set(content.neighborhoods())
 
 
-def test_validate_graph_flags_bad_edge_and_anchor():
+def test_graph_edges_do_not_take_block_loops():
+    """Stored edge geometry must not visually read as a second street network."""
+    traffic.reset_caches()
+    g = traffic.load_graph()
+    over = []
+    for ei, line in enumerate(g.polylines):
+        chord = math.dist(line[0], line[-1])
+        length = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
+        ratio = length / chord if chord else 1.0
+        if ratio > 2.2:
+            a, b = (g.node_ids[i] for i in g.edges[ei])
+            over.append(f"{a}<->{b} ({ratio:.2f}x)")
+    assert not over, f"over-detoured graph edges: {', '.join(over)}"
+
+
+def test_validate_graph_flags_bad_edge_and_zone():
     raw = {
+        "meta": {"world_w": 1400, "world_h": 764},
         "profiles": {"office": {"morning": 1, "midday": 1, "afternoon": 1, "evening": 1}},
-        "nodes": {"n0": {"pos": [200, 200], "kind": "intersection"}},
+        "nodes": {"n0": {"pos": [200, 200], "kind": "intersection"},
+                  "n1": {"pos": [9999, 9999], "kind": "zone", "zone": "nope"}},
         "edges": [{"a": "n0", "b": "ghost"}],
-        "location_anchors": {"midtown_plaza": "n0"},
     }
-    locs = {"midtown_plaza": {"map_pos": [250, 170]}}
-    problems = traffic.validate_graph(raw, locs)
+    problems = traffic.validate_graph(raw)
     assert any("ghost" in p for p in problems)
-    assert any("anchor" in p.lower() or "map_pos" in p for p in problems)
+    assert any("outside world" in p for p in problems)
+    assert any("unknown profile" in p for p in problems)
 
 
 def test_route_variants_deterministic_and_distinct():
@@ -63,7 +81,7 @@ def test_simulate_day_deterministic_given_seed():
     d1 = traffic.simulate_day(g, routes, 1, 1234)
     d2 = traffic.simulate_day(g, routes, 1, 1234)
     assert d1.flows == d2.flows
-    assert d1.location_foot == d2.location_foot
+    assert d1.hood_foot == d2.hood_foot
 
 
 def test_different_days_differ():
@@ -87,30 +105,31 @@ def test_weekend_shifts_office_down_residential_up():
     g, routes = _graph_routes()
     mon = traffic.simulate_day(g, routes, 1, 1234, weather="sunny")   # weekday
     sat = traffic.simulate_day(g, routes, 6, 1234, weather="sunny")   # weekend
-    # office-heavy Midtown quiets down at lunch on the weekend...
-    assert mon.location_foot["midtown_plaza"]["window"] > \
-        sat.location_foot["midtown_plaza"]["window"]
-    # ...while residential Brooklyn's midday foot traffic rises
-    assert sat.location_foot["brooklyn_corner"]["window"] > \
-        mon.location_foot["brooklyn_corner"]["window"]
+    # office-heavy Midtown quiets down at lunch on the weekend, more than a
+    # residential district does
+    assert mon.hood_foot["midtown"]["window"] > sat.hood_foot["midtown"]["window"]
+    mid_keep = sat.hood_foot["midtown"]["window"] / mon.hood_foot["midtown"]["window"]
+    res_keep = (sat.hood_foot["brooklyn"]["window"]
+                / max(1.0, mon.hood_foot["brooklyn"]["window"]))
+    assert res_keep > mid_keep
 
 
-def test_lunch_window_is_a_local_peak_for_food_spot():
+def test_lunch_window_is_a_local_peak_for_food_district():
     g, routes = _graph_routes()
     dt = traffic.simulate_day(g, routes, 1, 1234, weather="sunny")
-    bb = dt.location_foot["union_market"]["by_bucket"]
+    bb = dt.hood_foot["union_sq"]["by_bucket"]
     lunch_peak = max(bb[traffic.LUNCH_START:traffic.LUNCH_END])
     lull = bb[34]  # mid-afternoon
     assert lunch_peak > lull, "lunch window should out-draw the afternoon lull"
-    assert dt.location_foot["union_market"]["window"] > 0
+    assert dt.hood_foot["union_sq"]["window"] > 0
 
 
 def test_rain_reduces_park_traffic():
     g, routes = _graph_routes()
     sunny = traffic.simulate_day(g, routes, 1, 1234, weather="sunny", events=[])
     rain = traffic.simulate_day(g, routes, 1, 1234, weather="rain", events=[])
-    assert rain.location_foot["park_entrance"]["total"] < \
-        sunny.location_foot["park_entrance"]["total"]
+    assert rain.hood_foot["central_park"]["total"] < \
+        sunny.hood_foot["central_park"]["total"]
 
 
 def test_station_closure_starves_nearby_flow():
@@ -119,8 +138,7 @@ def test_station_closure_starves_nearby_flow():
     closed = traffic.simulate_day(g, routes, 1, 1234, weather="sunny",
                                   events=[{"type": "station_closure",
                                            "node": "sub_atlantic", "label": "x"}])
-    assert closed.location_foot["brooklyn_corner"]["total"] < \
-        base.location_foot["brooklyn_corner"]["total"]
+    assert closed.hood_foot["brooklyn"]["total"] < base.hood_foot["brooklyn"]["total"]
 
 
 def test_ensure_history_fills_only_up_to_today_and_prunes():
@@ -140,37 +158,57 @@ def test_ensure_history_fills_only_up_to_today_and_prunes():
     assert max(run.traffic_history) == 12
 
 
-def test_effective_demand_bounded_monotone_and_empty_safe():
-    locs = content.locations()
-    # empty history -> exactly the static value
-    for lid, loc in locs.items():
-        assert traffic.effective_demand_multiplier({}, locs, lid, 1) == \
-            loc["demand_multiplier"]
-
+def test_spot_stats_bounded_and_busier_kerb_beats_quiet_one():
+    traffic.reset_caches()
+    g = traffic.load_graph()
     run = RunState(day=3, seed=1234)
-    traffic.reset_caches()
     traffic.ensure_history(run)
-    effs = {lid: traffic.effective_demand_multiplier(run.traffic_history, locs, lid, 3)
-            for lid in locs}
-    for e in effs.values():
-        assert traffic.DEMAND_LO <= e <= traffic.DEMAND_HI
-    # the busiest spot should out-rank the quietest
-    busy = max(run.traffic_history[3].location_foot,
-               key=lambda l: run.traffic_history[3].location_foot[l]["window"])
-    quiet = min(run.traffic_history[3].location_foot,
-                key=lambda l: run.traffic_history[3].location_foot[l]["window"])
-    assert effs[busy] > effs[quiet]
+    dt = run.traffic_history[3]
+
+    # rank every intersection by the trade walking past it
+    by_foot = sorted(g.pos, key=lambda p: traffic.foot_at(dt, g, p)["window"])
+    quiet, busy = by_foot[0], by_foot[-1]
+    s_busy = traffic.spot_stats(run.traffic_history, g, busy, 3)
+    s_quiet = traffic.spot_stats(run.traffic_history, g, quiet, 3)
+    assert s_busy["foot"] > s_quiet["foot"]
+    assert s_busy["demand"] > s_quiet["demand"]
+    for s in (s_busy, s_quiet):
+        assert traffic.DEMAND_LO <= s["demand"] <= traffic.DEMAND_HI
+    assert s_busy["contested"] and not s_quiet["contested"]
 
 
-def test_apply_demand_does_not_mutate_content():
-    run = RunState(day=2, seed=1234, location_id="midtown_plaza")
+def test_spot_stats_with_no_history_falls_back_to_district_base():
     traffic.reset_caches()
+    g = traffic.load_graph()
+    pos = g.pos[0]
+    st = traffic.spot_stats({}, g, pos, 1)
+    base = hoods.hood_of(pos).get("demand_base", 1.0)
+    assert st["demand"] == max(traffic.DEMAND_LO, min(traffic.DEMAND_HI, base))
+    assert st["contested"] is False
+
+
+def test_snap_to_street_lands_on_the_network():
+    traffic.reset_caches()
+    g = traffic.load_graph()
+    # a point pulled off a known street should snap back onto some edge
+    target = g.polylines[3][len(g.polylines[3]) // 2]
+    p, ei, d = traffic.snap_to_street(g, (target[0] + 25, target[1] + 25))
+    assert p is not None and ei is not None
+    assert d <= 36
+    on_edge, _ = traffic._dist_to_edge(g.polylines[ei], p)
+    assert on_edge < 1e-6, "snapped point must lie on its edge"
+
+
+def test_spot_location_uses_the_district_crowd():
+    traffic.reset_caches()
+    g = traffic.load_graph()
+    run = RunState(day=2, seed=1234)
     traffic.ensure_history(run)
-    loc = content.locations()["midtown_plaza"]
-    before = loc["demand_multiplier"]
-    out = traffic.apply_demand(loc, run)
-    assert content.locations()["midtown_plaza"]["demand_multiplier"] == before
-    assert out is not loc
+    run.park_pos = traffic.snap_to_street(g, content.neighborhoods()["midtown"]["center"])[0]
+    loc = traffic.spot_location(run, g)
+    assert loc["name"] == content.neighborhoods()["midtown"]["name"]
+    assert loc["crowd"] == content.neighborhoods()["midtown"]["crowd"]
+    assert traffic.DEMAND_LO <= loc["demand_multiplier"] <= traffic.DEMAND_HI
 
 
 def test_sample_edges_biases_to_busy_edges():

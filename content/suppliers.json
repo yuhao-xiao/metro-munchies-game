@@ -1,6 +1,7 @@
 {
   "produce_farm": {
     "name": "Green Acres Farm",
+    "kind": "local",
     "sprite": "assets/images/buildings/produce_farm.png",
     "sells": ["lettuce", "tomato", "onion", "potato", "pepper", "pumpkin", "berries"],
     "persona": "Maria, who runs the stall herself. Warm and chatty, values repeat customers, but firm about her produce being worth what she asks.",
@@ -15,6 +16,7 @@
   },
   "butcher": {
     "name": "Prime Cut Butchers",
+    "kind": "local",
     "sprite": "assets/images/buildings/butcher.png",
     "sells": ["patty", "chicken", "fish"],
     "persona": "Marcus, gruff but fair. Won't be pushed around, but responds well to loyalty and larger orders.",
@@ -29,6 +31,7 @@
   },
   "bakery": {
     "name": "Rise & Shine Bakery",
+    "kind": "local",
     "sprite": "assets/images/buildings/bakery.png",
     "sells": ["bun", "flour", "tortilla"],
     "persona": "Elena, cheerful and eager to please, but a stickler about her baking costs — holds close to her ask.",
@@ -43,6 +46,7 @@
   },
   "dairy": {
     "name": "Meadowbrook Dairy",
+    "kind": "local",
     "sprite": "assets/images/buildings/dairy.png",
     "sells": ["milk", "cheese", "egg"],
     "persona": "Old Tom, laid-back and a little slow to answer, but reasonable if you're patient with him.",
@@ -57,6 +61,7 @@
   },
   "coffee_roaster": {
     "name": "Ember Roastery",
+    "kind": "local",
     "sprite": "assets/images/buildings/coffee_roaster.png",
     "sells": ["coffee_beans", "sugar"],
     "persona": "Devon, a young roaster hungry for new accounts. Talks up his beans, genuinely moves on price if you make a case.",
@@ -71,6 +76,7 @@
   },
   "drink_distributor": {
     "name": "CityWide Beverages",
+    "kind": "corp",
     "sprite": "assets/images/buildings/drink_distributor.png",
     "sells": ["cup", "ice", "milk", "sugar"],
     "persona": "A distributor rep who talks in volume and contracts — polite but corporate, only moves for big orders.",
@@ -85,6 +91,7 @@
   },
   "wholesale_market": {
     "name": "Downtown Wholesale Market",
+    "kind": "corp",
     "sprite": "assets/images/buildings/wholesale_market.png",
     "sells": ["bun", "patty", "cheese", "lettuce", "tomato", "onion", "potato", "tortilla", "beans", "coffee_beans", "milk", "cup", "noodles_raw", "flour", "egg", "chicken", "fish", "rice", "sugar", "ice", "pepper", "pumpkin", "berries"],
     "persona": "A no-nonsense counter clerk. Prices are prices here — almost never budges, take it or leave it.",

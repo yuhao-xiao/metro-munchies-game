@@ -15,7 +15,7 @@ def _exists(rel: str) -> bool:
 
 def test_all_content_files_load():
     assert content.trucks() and content.recipes() and content.ingredients()
-    assert content.customers() and content.suppliers() and content.locations()
+    assert content.customers() and content.suppliers() and content.neighborhoods()
     for n in (1, 2, 3):
         assert content.day(n)["day"] == n
 
@@ -53,16 +53,16 @@ def test_customers_have_sprites():
         assert _exists(c["sprite"]), f"{cid} sprite missing"
 
 
-def test_locations_reference_real_crowd_suppliers_and_tiles():
+def test_neighborhoods_are_well_formed():
     customers = content.customers()
-    suppliers = content.suppliers()
-    for lid, loc in content.locations().items():
-        assert _exists(loc["tile"]), f"{lid} tile missing"
-        assert loc["crowd"], f"{lid} has no crowd"
-        for arch in loc["crowd"]:
-            assert arch in customers, f"{lid} crowd has unknown customer {arch}"
-        for sid in loc["nearby_suppliers"]:
-            assert sid in suppliers, f"{lid} references unknown supplier {sid}"
+    for hid, h in content.neighborhoods().items():
+        assert h["name"] and h["blurb"], f"{hid} missing name/blurb"
+        assert h["rent"] > 0, f"{hid} needs a rent"
+        assert len(h["center"]) == 2 and h["radius"] > 0
+        assert len(h["tint"]) == 3
+        assert h["crowd"], f"{hid} has no crowd"
+        for arch in h["crowd"]:
+            assert arch in customers, f"{hid} crowd has unknown customer {arch}"
 
 
 def test_levels_reference_real_trucks_suppliers_and_customers():
@@ -95,13 +95,13 @@ def test_traffic_map_loads_and_edges_reference_real_nodes():
         seen.add(key)
 
 
-def test_traffic_anchors_cover_locations_and_sit_on_map_pos():
-    tm = content.traffic_map()
-    anchors = tm["location_anchors"]
-    assert set(anchors) == set(content.locations())
-    for lid, loc in content.locations().items():
-        node = tm["nodes"][anchors[lid]]
-        assert list(node["pos"]) == list(loc["map_pos"]), f"{lid} anchor off map_pos"
+def test_every_neighborhood_has_parkable_streets():
+    """A district with no streets in it could never be parked in."""
+    import traffic
+    traffic.reset_caches()
+    g = traffic.load_graph()
+    empty = [h for h, eids in g.hood_edges.items() if not eids]
+    assert not empty, f"districts with no streets: {empty}"
 
 
 def test_traffic_nodes_in_bounds_and_typed():

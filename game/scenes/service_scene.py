@@ -47,10 +47,11 @@ from scenes.base import GameScene
 
 # ---- gameplay feel constants (global tuning, not per-entity balance) ----
 COOK_TIME_SCALE = 0.15  # recipe prep_time_s is realistic; scale down for playability
-CHEF_SPEED = 190.0
-INTERACT_RANGE = 80.0
+CHEF_SPEED = 300.0
+INTERACT_RANGE = 90.0
 INTERIOR = pygame.Rect(60, 90, 680, 320)  # walkable truck interior (top-left origin)
 WALL = 22
+CDEPTH = 72  # depth of the built-in counters that line the truck walls
 QUEUE_Y = 486  # customers wait just below the service window, outside the truck
 
 
@@ -78,10 +79,9 @@ class ServiceScene(GameScene):
 
         run.today = {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0}
 
-        locs = content.locations()
-        self.location = locs.get(run.location_id) or next(iter(locs.values()))
-        # historically busier spots draw more customers (traffic-derived demand)
-        self.location = traffic.apply_demand(self.location, run)
+        # the parked kerb decides who shows up (its district's crowd) and how many
+        # (foot traffic walking past it) — see traffic.spot_location
+        self.location = traffic.spot_location(run)
 
         self._prestock_if_empty()
         self.entities: list[Entity] = []
@@ -108,7 +108,7 @@ class ServiceScene(GameScene):
     def _build_room(self) -> None:
         self.chef = (
             Entity()
-            .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 60))
+            .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 80))
             .add(Velocity())
             .add(Collider(40, 40))
             .add(TopDownControlled(CHEF_SPEED))
@@ -125,47 +125,57 @@ class ServiceScene(GameScene):
         ):
             self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
 
-        self.stations: list[Entity] = []
-        n = self.truck.get("cook_stations", 2)
-        grill_img = content.asset_path("assets/images/equipment/grill.png")
-        for i in range(n):
-            gx = INTERIOR.left + 40 + i * 130
-            st = (
-                Entity()
-                .add(Transform(gx, INTERIOR.top + 16))
-                .add(Collider(48, 48))
-                .add(Station("grill"))
-                .add(Sprite(grill_img))
-            )
-            self.stations.append(st)
-            self.entities.append(st)
+        # Built-in counters line the walls: a cook line across the top, a prep line
+        # down the left, and the service window at the bottom-right. They are solid
+        # (the chef works *in front of* them, never through them) and each station
+        # is a non-solid feature seated into the counter's work surface, so the
+        # kitchen reads as one continuous space instead of icons on the floor.
+        top = pygame.Rect(INTERIOR.left, INTERIOR.top, INTERIOR.w, CDEPTH)
+        left = pygame.Rect(INTERIOR.left, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
+        window = pygame.Rect(INTERIOR.right - 96, INTERIOR.bottom - CDEPTH, 96, CDEPTH)
+        self.counters = [top, left, window]
+        for r in self.counters:
+            self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
 
-        # ingredient-gather stations along the lower-left wall (clear of the grills
-        # up top and the register bottom-right). The chef must visit these to pick
-        # up an order's raw ingredients before it can be cooked.
+        self.stations: list[Entity] = []
+
+        # cook line: grills spread evenly across the top counter, clear of the
+        # left prep line's corner.
+        grill_img = content.asset_path("assets/images/equipment/grill.png")
+        n = self.truck.get("cook_stations", 2)
+        zone_l, zone_r = left.right + 24, top.right - 40
+        for i in range(n):
+            gx = zone_l + (zone_r - zone_l) * (i + 0.5) / n
+            self._add_station(gx, top.centery, "grill", grill_img)
+
+        # prep line: the gather stations run down the left counter. The chef visits
+        # these to pick up an order's raw ingredients before it can be cooked.
         fridge_img = content.asset_path("assets/images/equipment/fridge.png")
         prep_img = content.asset_path("assets/images/equipment/prep_table.png")
         for i, kind in enumerate(("fridge", "pantry", "produce")):
-            ix = INTERIOR.left + 30 + i * 120
-            st = (
-                Entity()
-                .add(Transform(ix, INTERIOR.bottom - 120))
-                .add(Collider(48, 48))
-                .add(Station(kind, categories=sl.STATION_CATEGORIES[kind]))
-                .add(Sprite(fridge_img if kind == "fridge" else prep_img))
-            )
-            self.stations.append(st)
-            self.entities.append(st)
+            cy = left.top + left.height * (i + 0.5) / 3
+            self._add_station(left.centerx, cy, kind, fridge_img if kind == "fridge" else prep_img,
+                              categories=sl.STATION_CATEGORIES[kind])
 
-        self.register = (
+        # service window: the register sits at the bottom-right, facing the queue.
+        self.register = self._add_station(
+            window.centerx, window.centery, "register",
+            content.asset_path("assets/images/equipment/register.png"))
+
+    def _add_station(self, cx, cy, kind, img, categories=()) -> Entity:
+        """Seat a station into a counter: its collider is non-solid (the counter
+        does the blocking) and its Transform is placed so `_center` returns
+        exactly (cx, cy) for interaction-range and sprite centring."""
+        st = (
             Entity()
-            .add(Transform(INTERIOR.right - 76, INTERIOR.bottom - 66))
-            .add(Collider(52, 52))
-            .add(Station("register"))
-            .add(Sprite(content.asset_path("assets/images/equipment/register.png")))
+            .add(Transform(cx - 24, cy - 24))
+            .add(Collider(48, 48, solid=False))
+            .add(Station(kind, categories=categories))
+            .add(Sprite(img))
         )
-        self.stations.append(self.register)
-        self.entities.append(self.register)
+        self.stations.append(st)
+        self.entities.append(st)
+        return st
 
     # ---- customers ----
     def _customers(self):
@@ -453,6 +463,7 @@ class ServiceScene(GameScene):
         pygame.draw.rect(surface, (150, 110, 70), floor, width=3, border_radius=8)
         pygame.draw.rect(surface, (92, 70, 58), INTERIOR)
 
+        self._draw_counters(surface)
         self._draw_sprites(surface)
         self._draw_station_state(surface)
         self._draw_customer_tickets(surface)
@@ -484,6 +495,14 @@ class ServiceScene(GameScene):
             ui.text(surface, a, self._shopping_list_str(carry),
                     (config.SCREEN_W // 2, 44), size=16, color=ui.ACCENT, center=True)
 
+    def _draw_counters(self, surface) -> None:
+        """The stainless work surfaces the stations are built into. Drawn over the
+        floor and under the station sprites so equipment reads as seated on them."""
+        for r in self.counters:
+            pygame.draw.rect(surface, (108, 112, 120), r)          # counter body
+            pygame.draw.rect(surface, (150, 156, 164), r.inflate(-10, -10))  # brushed top
+            pygame.draw.rect(surface, (78, 82, 90), r, width=3)    # metal edge
+
     def _draw_sprites(self, surface) -> None:
         a = self.game.assets
         for c in self._customers():
@@ -500,25 +519,31 @@ class ServiceScene(GameScene):
 
     def _draw_station_state(self, surface) -> None:
         a = self.game.assets
+        labels = {"grill": "GRILL", "register": "WINDOW", "fridge": "FRIDGE",
+                  "pantry": "PANTRY", "produce": "PRODUCE"}
         for st_ent in self.stations:
             st = st_ent.get(Station)
             cx, cy = _center(st_ent)
             if st.kind == "grill" and st.recipe_id:
+                # cooking readout sits on the floor just in front of the top counter
+                # (drawing it above the grill would clip into the truck ceiling)
+                fy = INTERIOR.top + CDEPTH + 16
                 r = self.makeable[st.recipe_id]
                 if st.prep_left > 0:
                     total = r["prep_time_s"] * COOK_TIME_SCALE
-                    ui.bar(surface, (cx - 24, cy - 40, 48, 7), 1 - st.prep_left / total, ui.WARN)
+                    ui.bar(surface, (cx - 24, fy, 48, 7), 1 - st.prep_left / total, ui.WARN)
                 else:
                     dish = a.image(content.asset_path(r["sprite"]))
-                    surface.blit(dish, dish.get_rect(center=(cx, cy - 40)))
-            ui.text(surface, a, {"grill": "GRILL", "register": "WINDOW", "fridge": "FRIDGE",
-                                 "pantry": "PANTRY", "produce": "PRODUCE"}[st.kind],
-                    (cx, cy + 36), size=13, color=ui.DIM, center=True)
+                    surface.blit(dish, dish.get_rect(center=(cx, fy + 4)))
+            ui.text(surface, a, labels[st.kind], (cx, cy + 30), size=13, color=ui.DIM, center=True)
         near = self._nearest_station()
         if near:
-            cx, cy = _center(near)
-            pygame.draw.circle(surface, ui.ACCENT, (int(cx), int(cy)), 42, width=2)
-            ui.text(surface, a, "[E]", (cx, cy - 56), size=16, color=ui.ACCENT, center=True)
+            nx, ny = _center(near)
+            box = pygame.Rect(0, 0, 66, 66)
+            box.center = (int(nx), int(ny))
+            pygame.draw.rect(surface, ui.ACCENT, box, width=3, border_radius=6)
+            cx, cy = _center(self.chef)
+            ui.text(surface, a, "[E]", (cx, cy - 66), size=18, color=ui.ACCENT, center=True)
 
     def _draw_customer_tickets(self, surface) -> None:
         a = self.game.assets

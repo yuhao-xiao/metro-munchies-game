@@ -9,6 +9,7 @@ import pygame
 
 from engine import config
 from engine.assets import AssetStore
+from engine.audio import AudioManager
 from engine.events import EventBus
 from engine.input import InputState
 from engine.scene import SceneManager
@@ -21,6 +22,7 @@ class Game:
         pygame.display.set_caption("ramppre")
         self.clock = pygame.time.Clock()
         self.assets = AssetStore()
+        self.audio = AudioManager(self.assets)
         self.events = EventBus()
         self.scenes = SceneManager(self)
         self.running = True

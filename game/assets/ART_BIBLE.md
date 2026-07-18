@@ -54,12 +54,12 @@ one screen is the fastest way to look unpolished.
 | `ingredients/`| 32×32     | inventory items, supply contents            |
 | `food/`       | 32×32     | finished dishes / order tickets             |
 | `supply/`     | 32×32     | crates, boxes, pallets (logistics)          |
-| `equipment/`  | 32×32     | grill, fryer, register (truck interior)     |
+| `equipment/`  | 32×32     | grill, fridge, register (truck interior)    |
 | `tiles/`      | 32×32     | full-bleed ground, tessellating             |
 | `characters/` | 48×48     | player chef + 9 customer archetypes         |
 | `buildings/`  | 64×64     | suppliers + warehouse                       |
 | `trucks/`     | 96×64     | **hero assets** — 5 cuisines × 2 tiers      |
-| `vehicles/`   | 48–64×32  | delivery van, cargo truck                   |
+| `vehicles/`   | 48×32     | delivery van                                |
 
 - **Everything is transparent-background** (`#00000000`) except `tiles/`, which
   are full-bleed so they tessellate seamlessly.
@@ -181,14 +181,6 @@ three sprites a rushed hackathon entry ships with.
 Content data in `content/` references these by path (see `content/entities.json`,
 `content/levels/`). `AssetStore` caches by path — there's no manifest to keep in
 sync.
-
-### Legacy demo sprites — flagged for deletion
-
-`images/player.png`, `images/enemy_slime.png`, `images/coin.png`, and
-`images/tile_ground.png` are leftovers from the removed platformer demo. They are
-**not** part of this palette or theme and nothing in `content/` references them.
-Delete them before the demo build so no off-model art can leak on screen. (Left
-in place for now only so this doc can name them explicitly.)
 
 ---
 
