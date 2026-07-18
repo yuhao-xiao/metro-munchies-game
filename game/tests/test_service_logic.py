@@ -1,5 +1,7 @@
 """Headless tests for pure service math (inventory, spoilage, sale totals)."""
 
+import random
+
 import service_logic as sl
 from state import StockLot
 
@@ -68,3 +70,35 @@ def test_sale_total_adds_tip_on_top_of_base():
 def test_sale_total_honors_a_haggled_price():
     money = sl.sale_total(BURGER, customer_tip_rate=0.0, agreed_price=5.0)
     assert money["base"] == 5.0 and money["total"] == 5.0
+
+
+def test_build_spawn_schedule_at_demand_one_keeps_base_count():
+    location = {"crowd": {"customer_student": 1}, "demand_multiplier": 1.0}
+    base = [{"t": 10, "customer": "customer_student"}] * 20
+    sched = sl.build_spawn_schedule(base, location, rng=random.Random(3))
+    assert len(sched) == 20
+
+
+def test_build_spawn_schedule_scales_up_with_high_demand():
+    location = {"crowd": {"customer_student": 1}, "demand_multiplier": 1.25}
+    base = [{"t": 10, "customer": "customer_student"}] * 20
+    sched = sl.build_spawn_schedule(base, location, rng=random.Random(1))
+    assert len(sched) == 25
+
+
+def test_build_spawn_schedule_scales_down_with_low_demand():
+    location = {"crowd": {"customer_student": 1}, "demand_multiplier": 0.8}
+    base = [{"t": i * 10, "customer": "customer_student"} for i in range(20)]
+    sched = sl.build_spawn_schedule(base, location, rng=random.Random(2))
+    assert 10 <= len(sched) <= 17
+
+
+def test_build_spawn_schedule_rival_cuts_into_demand():
+    location = {
+        "crowd": {"customer_student": 1},
+        "demand_multiplier": 1.0,
+        "rival_contested": True,
+    }
+    base = [{"t": 10, "customer": "customer_student"}] * 20
+    sched = sl.build_spawn_schedule(base, location, rng=random.Random(4))
+    assert 10 <= len(sched) <= 17

@@ -21,27 +21,70 @@ def _stocked(*ings, qty=3):
     return inv
 
 
-# ---- choose_order ----
-def test_choose_order_returns_first_fillable_waiting_order():
+# ---- max_batch_assemble ----
+def test_max_batch_assemble_caps_at_inventory():
+    inv = _stocked("bun", "patty", "lettuce", "tomato", qty=2)  # only 2 full burgers in stock
+    assert sl.max_batch_assemble(BURGER, inv, cap=5) == 2
+
+
+def test_max_batch_assemble_caps_at_requested_cap():
+    inv = _stocked("bun", "patty", "lettuce", "tomato", qty=10)
+    assert sl.max_batch_assemble(BURGER, inv, cap=3) == 3
+
+
+def test_max_batch_assemble_zero_when_any_ingredient_short():
+    inv = _stocked("bun", "patty", "lettuce", "tomato", qty=2)
+    inv["patty"] = []
+    assert sl.max_batch_assemble(BURGER, inv, cap=5) == 0
+
+
+# ---- choose_batch ----
+def test_choose_batch_returns_first_fillable_order_as_batch_of_one():
     inv = _stocked("bun", "patty", "lettuce", "tomato")
-    assert sl.choose_order(["burger"], [], inv, RECIPES) == "burger"
+    assert sl.choose_batch(["burger"], [], inv, RECIPES, max_batch=3) == ("burger", 1)
 
 
-def test_choose_order_skips_orders_already_in_progress():
+def test_choose_batch_groups_repeated_orders_for_the_same_recipe():
+    inv = _stocked("bun", "patty", "lettuce", "tomato", qty=10)
+    # three customers all want a burger: batch them into one cook
+    assert sl.choose_batch(["burger", "burger", "burger"], [], inv, RECIPES, max_batch=3) == (
+        "burger",
+        3,
+    )
+
+
+def test_choose_batch_caps_batch_size_even_with_more_orders_and_stock():
+    inv = _stocked("bun", "patty", "lettuce", "tomato", qty=10)
+    orders = ["burger"] * 5
+    assert sl.choose_batch(orders, [], inv, RECIPES, max_batch=3) == ("burger", 3)
+
+
+def test_choose_batch_shrinks_batch_to_what_inventory_can_cover():
+    inv = _stocked("bun", "patty", "lettuce", "tomato", qty=2)  # only 2 burgers worth
+    assert sl.choose_batch(["burger", "burger", "burger"], [], inv, RECIPES, max_batch=3) == (
+        "burger",
+        2,
+    )
+
+
+def test_choose_batch_skips_orders_already_in_progress():
     inv = _stocked("bun", "patty", "lettuce", "tomato", "potato")
-    # burger is already being made; fries is the next fillable waiting order
-    assert sl.choose_order(["burger", "fries"], ["burger"], inv, RECIPES) == "fries"
+    # burger is already being made; fries is the next fillable order
+    assert sl.choose_batch(["burger", "fries"], ["burger"], inv, RECIPES, max_batch=3) == (
+        "fries",
+        1,
+    )
 
 
-def test_choose_order_skips_out_of_stock_orders():
+def test_choose_batch_skips_out_of_stock_orders():
     inv = _stocked("potato")  # enough for fries, but no burger ingredients
-    assert sl.choose_order(["burger", "fries"], [], inv, RECIPES) == "fries"
+    assert sl.choose_batch(["burger", "fries"], [], inv, RECIPES, max_batch=3) == ("fries", 1)
 
 
-def test_choose_order_returns_none_when_nothing_fillable():
+def test_choose_batch_returns_none_when_nothing_fillable():
     inv = _stocked("potato")
     inv["potato"] = []  # now not even fries can be made
-    assert sl.choose_order(["burger", "fries"], [], inv, RECIPES) is None
+    assert sl.choose_batch(["burger", "fries"], [], inv, RECIPES, max_batch=3) is None
 
 
 # ---- station_ingredients ----

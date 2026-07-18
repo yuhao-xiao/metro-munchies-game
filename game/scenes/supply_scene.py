@@ -19,7 +19,8 @@ haggle state lives in a per-building ``self.deal`` dict and
 ``negotiation.supplier_counter`` still drives each reply. Movement/collision run
 in world pixels exactly as ServiceScene's chef does (the engine systems never
 knew about the screen); only the render pass offsets everything by the camera,
-while the HUD and negotiation overlay stay in screen space.
+while the HUD and negotiation overlay stay in screen space. Decorative passersby walk sidewalk lanes (``ambient_street``) — purely
+visual, no colliders.
 
 Coordinate convention matches ServiceScene: an entity with a Collider has its
 Transform at the collider's TOP-LEFT; ``_center()`` converts to a centre point
@@ -30,6 +31,7 @@ import math
 
 import pygame
 
+import ambient_street
 import content
 import negotiation as neg
 import service_logic as sl
@@ -114,6 +116,16 @@ class SupplyScene(GameScene):
         self.tilemap = self._build_tilemap()
         self.camera = tm.Camera(config.SCREEN_W, config.SCREEN_H, WORLD_W, WORLD_H)
         self._build_city()
+        walk_lanes = ambient_street.supply_lanes(
+            tile=TILE, cols=COLS, rows=ROWS,
+            avenue_rows=AVENUE_ROWS, street_cols=STREET_COLS,
+            corp_front_y=CORP_BASE_Y + 58,
+            local_front_y=LOCAL_BASE_Y - 58,
+            truck_apron_y=TRUCK_BASE_Y - 72,
+        )
+        self.street_life = ambient_street.StreetLife(
+            walk_lanes, seed=run.seed + run.day,
+        )
         self.camera.center_on(*_center(self.player))
 
     # ---- setup ----
@@ -391,6 +403,8 @@ class SupplyScene(GameScene):
                 self.want_interact = False
         else:  # freeze the player while a deal is open
             self.player.get(Velocity).dx = self.player.get(Velocity).dy = 0.0
+        if self.deal is None:
+            self.street_life.update(dt)
         self.camera.center_on(*_center(self.player))
         self.toast_t = max(0.0, self.toast_t - dt)
 
@@ -418,17 +432,45 @@ class SupplyScene(GameScene):
             ui.text(surface, a, text, (sx, sy), size=16, color=ui.DIM, center=True)
 
     def _draw_world_objects(self, surface) -> None:
-        """Paint stalls, the truck and the chef back-to-front by their feet so
-        the chef is occluded when walking behind a tall building."""
-        drawables: list[tuple[float, callable]] = []
+        """Paint the block in three passes: building facades, then street life on
+        top of them (tall building art only sorts by its base, so a single
+        feet-y pass hid passersby under local/corp sprites), then the truck and
+        chef on top of everything."""
+        stalls: list[tuple[float, callable]] = []
         for s in self.stalls:
             t, c = s.get(Transform), s.get(Collider)
-            drawables.append((t.y + c.h, lambda surf, s=s: self._draw_stall(surf, s)))
-        drawables.append((TRUCK_BASE_Y, self._draw_truck))
-        pt, pc = self.player.get(Transform), self.player.get(Collider)
-        drawables.append((pt.y + pc.h, self._draw_player))
-        for _, draw in sorted(drawables, key=lambda d: d[0]):
+            stalls.append((t.y + c.h, lambda surf, s=s: self._draw_stall(surf, s)))
+        for _, draw in sorted(stalls, key=lambda d: d[0]):
             draw(surface)
+
+        actors: list[tuple[float, callable]] = []
+        for feet_y, wx, wy, sprite, flip_x in self.street_life.positions():
+            actors.append((
+                feet_y,
+                lambda surf, wx=wx, wy=wy, sprite=sprite, flip_x=flip_x:
+                self._draw_passerby(surf, wx, wy, sprite, flip_x),
+            ))
+        for _, draw in sorted(actors, key=lambda d: d[0]):
+            draw(surface)
+
+        pt, pc = self.player.get(Transform), self.player.get(Collider)
+        for _, draw in sorted(
+            ((TRUCK_BASE_Y, self._draw_truck), (pt.y + pc.h, self._draw_player)),
+            key=lambda d: d[0],
+        ):
+            draw(surface)
+
+    def _draw_passerby(
+        self, surface, wx: float, wy: float, sprite: str, flip_x: bool,
+    ) -> None:
+        sx, sy = self._w2s(wx, wy)
+        shadow = pygame.Surface((34, 12), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (0, 0, 0, 80), shadow.get_rect())
+        surface.blit(shadow, (sx - 17, sy + 10))
+        img = self.game.assets.image(sprite)
+        if flip_x:
+            img = pygame.transform.flip(img, True, False)
+        surface.blit(img, img.get_rect(midbottom=(sx, sy + 22)))
 
     def _draw_stall(self, surface, s) -> None:
         a = self.game.assets

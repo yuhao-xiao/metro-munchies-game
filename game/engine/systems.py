@@ -99,11 +99,13 @@ def move_target_system(entities: list, dt: float) -> None:
 
 
 def patience_system(entities: list, dt: float) -> None:
-    """Tick down each waiting customer's patience; at zero they give up (leaving).
-    The scene reacts to the state change (reputation hit, walk them off)."""
+    """Tick down each waiting/ordered customer's patience; at zero they give up
+    (leaving). The scene reacts to the state change (reputation hit, walk them
+    off). Patience keeps ticking after their order is taken — the clock is on
+    the whole visit, not just standing in line."""
     for e in entities:
         c = e.get(Customer)
-        if not c or c.state not in ("queued", "waiting"):
+        if not c or c.state not in ("waiting", "ordered"):
             continue
         c.patience_left = max(0.0, c.patience_left - dt)
         if c.patience_left <= 0.0:

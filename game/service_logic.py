@@ -54,16 +54,32 @@ def deduct_ingredients(recipe: dict, inventory: dict) -> bool:
 
 
 # ---- kitchen gather-then-cook helpers (drive ServiceScene, tested headless) ----
-def choose_order(
-    waiting_recipe_ids: list, in_progress: list, inventory: dict, recipes: dict
-) -> str | None:
-    """The first waiting order that isn't already being made and is fully in stock,
-    or None. Extracted from the old inline order-selection loop."""
-    for rid in waiting_recipe_ids:
-        if rid in in_progress:
+def max_batch_assemble(recipe: dict, inventory: dict, cap: int) -> int:
+    """How many portions of `recipe` the inventory can currently assemble,
+    capped at `cap`. 0 if even one portion can't be covered."""
+    n = cap
+    for ing, need in recipe["ingredients"].items():
+        n = min(n, inv_qty(inventory, ing) // need)
+    return max(0, n)
+
+
+def choose_batch(
+    ordered_recipe_ids: list, in_progress: list, inventory: dict, recipes: dict, max_batch: int
+) -> tuple | None:
+    """Pick a recipe to gather for, batching every open order for that same
+    recipe (every taken-but-unfulfilled order counted in `ordered_recipe_ids`)
+    into one cook — up to `max_batch` and however many the inventory can
+    actually cover. Skips a recipe already being gathered/cooked elsewhere.
+    Returns (recipe_id, batch_qty), or None if nothing is fillable."""
+    seen = set()
+    for rid in ordered_recipe_ids:
+        if rid in in_progress or rid in seen:
             continue
-        if can_assemble(recipes[rid], inventory):
-            return rid
+        seen.add(rid)
+        wanted = min(ordered_recipe_ids.count(rid), max_batch)
+        qty = max_batch_assemble(recipes[rid], inventory, wanted)
+        if qty > 0:
+            return rid, qty
     return None
 
 
@@ -123,27 +139,39 @@ def advance_spoilage(inventory: dict, days: int = 1) -> int:
 def build_spawn_schedule(level_spawns: list, location: dict, rng) -> list:
     """Turn a day's rush schedule into the customers that actually show, given the
     parked location. The location decides *who* comes (its weighted crowd) and
-    *how many* (demand_multiplier, minus a share stolen by a rival if contested).
-    Pure and deterministic given `rng`. Returns a time-sorted list of
+    *how many* via ``demand_multiplier`` (foot traffic at the kerb, from
+    ``traffic.spot_location``), scaled down further when a rival contests the spot.
+    Pure and deterministic given ``rng``. Returns a time-sorted list of
     {"t", "customer"} dicts.
     """
     crowd = location.get("crowd") or {}
     archetypes = list(crowd.keys())
     weights = list(crowd.values())
+    demand = location.get("demand_multiplier", 1.0)
     contested = 0.72 if location.get("rival_contested") else 1.0
-    keep_p = min(1.0, location.get("demand_multiplier", 1.0)) * contested
-    extra_p = max(0.0, location.get("demand_multiplier", 1.0) - 1.0) * contested
+    effective = demand * contested
 
     def pick(default):
         return rng.choices(archetypes, weights)[0] if archetypes else default
 
-    out = []
-    for s in level_spawns:
-        if rng.random() <= keep_p:
+    if not level_spawns:
+        return []
+
+    target = max(1, round(len(level_spawns) * effective))
+    out: list[dict] = []
+
+    if effective <= 1.0:
+        for s in level_spawns:
+            if rng.random() <= effective:
+                out.append({"t": s["t"], "customer": pick(s["customer"])})
+    else:
+        for s in level_spawns:
             out.append({"t": s["t"], "customer": pick(s["customer"])})
-        if extra_p and rng.random() <= extra_p:  # a busy spot draws an extra walk-up
-            jitter = rng.randint(-8, 8)
+        while len(out) < target:
+            s = rng.choice(level_spawns)
+            jitter = rng.randint(3, 14)
             out.append({"t": max(0, s["t"] + jitter), "customer": pick(s["customer"])})
+
     out.sort(key=lambda s: s["t"])
     return out
 

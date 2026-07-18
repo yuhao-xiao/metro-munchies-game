@@ -72,6 +72,14 @@ def test_patience_ignores_customers_not_waiting():
     assert c.get(Customer).patience_left == 5.0  # not yet at the window
 
 
+def test_patience_keeps_ticking_after_order_is_taken():
+    c = _customer(state="ordered", patience=1.0)
+    patience_system([c], 0.4)
+    assert math.isclose(c.get(Customer).patience_left, 0.6)
+    patience_system([c], 1.0)
+    assert c.get(Customer).state == "leaving"  # gave up waiting for the food
+
+
 def test_cooking_counts_down_prep_and_marks_ready_at_zero():
     st = Entity().add(Station("grill", recipe_id="burger", prep_left=1.0))
     cooking_system([st], 0.6)
