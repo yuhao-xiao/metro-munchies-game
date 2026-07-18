@@ -1,23 +1,69 @@
-"""Title screen: the campaign entry point."""
+"""Title screen: the campaign entry point. The splash image fills the whole
+screen as a backdrop; the menu sits on the right over a dark scrim so it stays
+legible against it."""
 
 import pygame
 
+import content
 import ui
 from engine import config
 from scenes.base import GameScene
 
+RIGHT_MARGIN = 64
+BUTTON_W = 260
+SCRIM_W = 420
+MARGIN_X = config.SCREEN_W - RIGHT_MARGIN - BUTTON_W
+
 
 class TitleScene(GameScene):
+    def __init__(self, game, run):
+        super().__init__(game, run)
+        raw = self.game.assets.image(content.asset_path("assets/images/splash.png"))
+        scale = max(config.SCREEN_W / raw.get_width(), config.SCREEN_H / raw.get_height())
+        size = (int(raw.get_width() * scale), int(raw.get_height() * scale))
+        self.bg_img = pygame.transform.smoothscale(raw, size)
+        self.bg_rect = self.bg_img.get_rect(center=(config.SCREEN_W // 2, config.SCREEN_H // 2))
+        self.scrim = pygame.Surface((SCRIM_W, config.SCREEN_H), pygame.SRCALPHA)
+        self.scrim.fill((20, 14, 18, 170))
+
+    def _start_rect(self) -> pygame.Rect:
+        return pygame.Rect(MARGIN_X, 280, BUTTON_W, 48)
+
+    def _quit_rect(self) -> pygame.Rect:
+        return pygame.Rect(MARGIN_X, 340, BUTTON_W, 48)
+
     def on_input(self, input_state) -> None:
         if ui.just_pressed(self.prev_input, input_state, pygame.K_RETURN):
-            from scenes.location_scene import LocationScene
+            self._start()
+        elif ui.just_pressed(self.prev_input, input_state, pygame.K_ESCAPE):
+            self._quit()
+        elif ui.mouse_just_clicked(self.prev_input, input_state):
+            pos = input_state.mouse_pos
+            if self._start_rect().collidepoint(pos):
+                self._start()
+            elif self._quit_rect().collidepoint(pos):
+                self._quit()
 
-            self.game.scenes.replace(LocationScene(self.game, self.run))
+    def _start(self) -> None:
+        from scenes.location_scene import LocationScene
+
+        self.game.scenes.replace(LocationScene(self.game, self.run))
+
+    def _quit(self) -> None:
+        self.game.running = False  # exit; the loop's pygame.quit() cleans up
 
     def render(self, surface: pygame.Surface) -> None:
         surface.fill((26, 18, 24))
+        surface.blit(self.bg_img, self.bg_rect)
+        surface.blit(self.scrim, (config.SCREEN_W - SCRIM_W, 0))
         a = self.game.assets
-        cx = config.SCREEN_W // 2
-        ui.text(surface, a, "RUSH HOUR KITCHEN", (cx, 200), size=44, color=ui.ACCENT, center=True)
-        ui.text(surface, a, "a NYC food-truck sim", (cx, 250), size=20, color=ui.DIM, center=True)
-        ui.text(surface, a, "Press ENTER to start", (cx, 360), size=24, color=ui.WHITE, center=True)
+        mp = pygame.mouse.get_pos()
+
+        ui.text(surface, a, "RUSH HOUR KITCHEN", (MARGIN_X, 120), size=40, color=ui.ACCENT)
+        ui.text(surface, a, "a NYC food-truck sim", (MARGIN_X, 168), size=18, color=ui.DIM)
+
+        ui.panel(surface, (MARGIN_X - 16, 260, BUTTON_W + 32, 152), ui.PANEL)
+        ui.button(surface, a, self._start_rect(), "Start Shift", mp)
+        ui.button(surface, a, self._quit_rect(), "Quit", mp)
+
+        ui.text(surface, a, "ENTER to start   ESC to quit", (MARGIN_X, 460), size=14, color=ui.DIM)
