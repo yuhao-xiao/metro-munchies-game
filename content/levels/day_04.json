@@ -1,0 +1,12 @@
+{
+  "day": 4,
+  "name": "Thursday Momentum",
+  "season": "autumn",
+  "weather": "rain",
+  "starting_cash": 240.00,
+  "truck": "truck_taco",
+  "location_tile": "assets/images/tiles/sidewalk.png",
+  "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm", "dairy", "drink_distributor", "coffee_roaster"],
+  "goal_revenue": 125.00,
+  "walkups_per_hour": 1.6
+}

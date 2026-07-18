@@ -1,0 +1,12 @@
+{
+  "day": 6,
+  "name": "Saturday Street Fair",
+  "season": "autumn",
+  "weather": "sunny",
+  "starting_cash": 280.00,
+  "truck": "truck_taco",
+  "location_tile": "assets/images/tiles/market_stall.png",
+  "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm", "dairy", "drink_distributor", "coffee_roaster"],
+  "goal_revenue": 155.00,
+  "walkups_per_hour": 2.0
+}

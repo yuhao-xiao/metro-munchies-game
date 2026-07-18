@@ -38,7 +38,9 @@ class DayTraffic:
 
     day: int
     weather: str  # "sunny" | "cloudy" | "rain"
-    events: list  # [{"type": "station_closure"|"parade", "node": id, "label": str}]
+    # Resolved timed city events. Each record has a stable id, type, map
+    # position/radius, absolute start/end campaign minutes, and player-facing copy.
+    events: list
     # flows[bucket][edge_index] = [forward_count, reverse_count]
     flows: list
     # neighborhood id -> {"total": f, "window": legacy lunch slice, "by_bucket": [96 floats]}

@@ -38,6 +38,7 @@ import negotiation as neg
 import service_logic as sl
 import sourcing_risk as sr
 import tilemap as tm
+import traffic
 import ui
 from engine import config
 from engine.components import (
@@ -900,7 +901,8 @@ class SupplyScene(GameScene):
         pygame.draw.rect(surface, (34, 43, 67), (0, 540, config.SCREEN_W, 60))
         pygame.draw.line(surface, (174, 194, 207), (0, 540), (config.SCREEN_W, 540), 3)
         pygame.draw.line(surface, (86, 105, 138), (0, 597), (config.SCREEN_W, 597), 3)
-        ui.text(surface, a, f"CITY SUPPLY RUN  //  DAY {self.run.day}", (16, 550), size=17)
+        ui.text(surface, a, f"CITY SUPPLY RUN  //  DAY {self.run.day} · "
+                f"{traffic.weekday_name(self.run.day)}", (16, 550), size=17)
         ui.text(surface, a, f"CASH  ${self.run.cash:.2f}", (16, 574), size=16, color=ui.ACCENT)
         ui.text(surface, a, "WASD / arrows to walk the block     E haggle / open your truck",
                 (config.SCREEN_W // 2, 12), size=14, color=(210, 221, 224), center=True)

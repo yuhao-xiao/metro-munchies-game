@@ -136,8 +136,14 @@ def test_service_scene_renders_passerby_sprites_on_street():
         sx, sy = int(x), int(y)
         if not (56 <= sx < 200 and 30 <= sy < 500):
             continue
-        body = surf.get_at((sx, sy))[:3]
-        if body[0] > 80 or body[1] > 70:
+        # Character sheets have irregular transparent centers, so inspect a
+        # small torso area instead of assuming the exact actor anchor is opaque.
+        body_seen = any(
+            surf.get_at((px, py))[0] > 80 or surf.get_at((px, py))[1] > 70
+            for px in range(max(0, sx - 10), min(config.SCREEN_W, sx + 11), 2)
+            for py in range(max(0, sy - 18), min(config.SCREEN_H, sy + 19), 2)
+        )
+        if body_seen:
             seen += 1
     assert seen >= 3
 
