@@ -8,5 +8,5 @@
   "location_tile": "assets/images/tiles/plaza.png",
   "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm"],
   "goal_revenue": 70.00,
-  "walkups_per_hour": 1.0
+  "walkups_per_hour": 1.8
 }

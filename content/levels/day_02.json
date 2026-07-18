@@ -8,5 +8,5 @@
   "location_tile": "assets/images/tiles/sidewalk.png",
   "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm", "dairy", "drink_distributor"],
   "goal_revenue": 100.00,
-  "walkups_per_hour": 1.3
+  "walkups_per_hour": 2.3
 }

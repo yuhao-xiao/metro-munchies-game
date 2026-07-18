@@ -1,6 +1,7 @@
 {
   "bun":          { "name": "Burger Bun",     "sprite": "assets/images/ingredients/bun.png",          "category": "bakery",    "unit": "pack",    "base_price": 0.30, "shelf_life_days": 5,    "seasonal": false },
   "patty":        { "name": "Beef Patty",      "sprite": "assets/images/ingredients/patty.png",        "category": "meat",      "unit": "each",    "base_price": 0.80, "shelf_life_days": 4,    "seasonal": false },
+  "sausage":      { "name": "Hot Dog Sausage", "sprite": "assets/images/ingredients/sausage.png",      "category": "meat",      "unit": "each",    "base_price": 0.55, "shelf_life_days": 5,    "seasonal": false },
   "cheese":       { "name": "Cheese Slice",    "sprite": "assets/images/ingredients/cheese.png",       "category": "dairy",     "unit": "slice",   "base_price": 0.25, "shelf_life_days": 21,   "seasonal": false },
   "lettuce":      { "name": "Lettuce",         "sprite": "assets/images/ingredients/lettuce.png",      "category": "produce",   "unit": "head",    "base_price": 0.60, "shelf_life_days": 6,    "seasonal": false },
   "tomato":       { "name": "Tomato",          "sprite": "assets/images/ingredients/tomato.png",       "category": "produce",   "unit": "each",    "base_price": 0.30, "shelf_life_days": 8,    "seasonal": false },

@@ -9,5 +9,5 @@
   "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm", "dairy", "drink_distributor", "coffee_roaster"],
   "seasonal_ingredients": ["pumpkin", "berries"],
   "goal_revenue": 110.00,
-  "walkups_per_hour": 1.5
+  "walkups_per_hour": 2.6
 }

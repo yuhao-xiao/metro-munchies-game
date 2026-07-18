@@ -260,6 +260,14 @@ def ing_patty(c):
         px(c, x, y, PATTY_D)
 
 
+def ing_sausage(c):
+    rounded_rect(c, 5, 12, 22, 9, RED_D)
+    rounded_rect(c, 5, 11, 22, 8, RED)
+    rounded_rect(c, 6, 12, 20, 3, RED_L)
+    for x in (7, 24):
+        ellipse(c, x, 15, 2, 5, RED_D)
+
+
 def ing_cheese(c):
     # triangular slice
     for i in range(18):
@@ -444,7 +452,7 @@ def ing_berries(c):
 
 
 INGREDIENTS = {
-    "bun": ing_bun, "patty": ing_patty, "cheese": ing_cheese, "lettuce": ing_lettuce,
+    "bun": ing_bun, "patty": ing_patty, "sausage": ing_sausage, "cheese": ing_cheese, "lettuce": ing_lettuce,
     "tomato": ing_tomato, "onion": ing_onion, "potato": ing_potato, "tortilla": ing_tortilla,
     "beans": ing_beans, "coffee_beans": ing_coffee_beans, "milk": ing_milk, "cup": ing_cup,
     "noodles_raw": ing_noodles_raw, "flour": ing_flour, "egg": ing_egg, "chicken": ing_chicken,

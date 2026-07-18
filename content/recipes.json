@@ -1,7 +1,7 @@
 {
   "burger":       { "name": "Classic Burger",   "sprite": "assets/images/food/burger.png",       "cuisine": "burger",  "sell_price": 6.50,  "prep_time_s": 30, "ingredients": { "bun": 1, "patty": 1, "lettuce": 1, "tomato": 1 } },
   "cheeseburger": { "name": "Cheeseburger",      "sprite": "assets/images/food/cheeseburger.png", "cuisine": "burger",  "sell_price": 7.50,  "prep_time_s": 35, "ingredients": { "bun": 1, "patty": 1, "cheese": 2, "onion": 1 } },
-  "hotdog":       { "name": "Hot Dog",           "sprite": "assets/images/food/hotdog.png",       "cuisine": "burger",  "sell_price": 4.50,  "prep_time_s": 20, "ingredients": { "bun": 1, "patty": 1, "onion": 1 } },
+  "hotdog":       { "name": "Hot Dog",           "sprite": "assets/images/food/hotdog.png",       "cuisine": "burger",  "sell_price": 4.50,  "prep_time_s": 20, "ingredients": { "bun": 1, "sausage": 1, "onion": 1 } },
   "fries":        { "name": "Fries",             "sprite": "assets/images/food/fries.png",        "cuisine": "sides",   "sell_price": 3.00,  "prep_time_s": 25, "ingredients": { "potato": 2 } },
   "taco":         { "name": "Taco",              "sprite": "assets/images/food/taco.png",         "cuisine": "mexican", "sell_price": 3.50,  "prep_time_s": 25, "ingredients": { "tortilla": 1, "beans": 1, "cheese": 1, "tomato": 1, "lettuce": 1 } },
   "burrito":      { "name": "Burrito",           "sprite": "assets/images/food/burrito.png",      "cuisine": "mexican", "sell_price": 7.00,  "prep_time_s": 40, "ingredients": { "tortilla": 1, "rice": 1, "beans": 1, "cheese": 1 } },

@@ -70,6 +70,8 @@ INTERIOR = pygame.Rect(222, 82, 556, 332)  # walkable truck interior (top-left o
 WALL = 22
 CDEPTH = 72  # depth of the built-in counters that line the truck walls
 QUEUE_X = 150  # customers queue on the sidewalk to the LEFT of the service window
+QUEUE_FRONT_Y = 290  # the front of the queue stops around the screen's halfway mark
+PASSERBY_X = 60  # far-left kerb column the decorative passersby stroll along
 CUSTOMER_SPEED = 100.0  # walk-up / walk-off pace on the kerb
 TRUCK_IMAGE = "assets/images/truck.png"  # painted kitchen interior backdrop
 HAGGLE_TIME_SCALE = 0.1  # the rush crawls at 1/10 speed while haggling at the window
@@ -99,6 +101,20 @@ C_TICKET = (232, 224, 202)   # blank order-chit paper on the ticket rail
 C_TICKET_LO = (150, 130, 90)
 HINT_ICON_SIZE = 26  # floating silhouette hints above stations (world-space)
 CLOSE_GRACE_S = 6.0  # bounded real-time cleanup after the displayed closing time
+STATION_SIZE = 48  # default square zone dropped for a new/placed station
+
+# Stations carry no sprite art any more — each kind is read purely by the colour
+# of its glow indicator, so the palette below IS the station legend. Order also
+# fixes the editor's number-key mapping (1=grill, 2=fridge, ... 5=register).
+STATION_KINDS = ("grill", "fridge", "pantry", "produce", "register")
+STATION_GLOW = {
+    "grill": (255, 150, 60),     # warm fire orange
+    "fridge": (90, 170, 240),    # cold-chain blue
+    "pantry": (210, 160, 90),    # dry-goods gold-brown
+    "produce": (120, 200, 110),  # fresh green
+    "register": (240, 190, 90),  # money gold
+}
+STATION_FLASH_S = 0.6  # how long a station stays lit after the chef interacts with it
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -128,13 +144,16 @@ class ServiceScene(GameScene):
         self.toast_t = 0.0
         self._inv_icons: dict[str, pygame.Surface] = {}
         self._dish_icons: dict[str, pygame.Surface] = {}
+        self._station_flash: dict[int, float] = {}  # id(station) -> seconds of lit glow left
+        self._station_glow_cache: dict[tuple, pygame.Surface] = {}
 
         # ---- collider editor (dev tool, toggled with L) ----
         self.editing = False
         self._layout: list[dict] = []  # [{"label": str, "entity": Entity}] — walls/counters
         self._edit_sel: int | None = None
         self._edit_drag: dict | None = None
-        self._edit_msg = "drag empty space: new · drag body: move · drag corner: resize · DEL delete · S save"
+        self._edit_msg = ("drag: new wall · 1-5: place/retag station "
+                          "· drag body: move · drag corner: resize · DEL delete · S save")
         self._hint_icons: dict[str, pygame.Surface] = {}
         self._active_events: list[dict] = []
         self._notified_event_ids: set[str] = set()
@@ -161,10 +180,14 @@ class ServiceScene(GameScene):
             profile, self.location, self.rng, run.work_duration_min,
             self.shift_len, self.level["walkups_per_hour"],
         )
-        self._queue_slots = [(QUEUE_X, 140 + i * 46) for i in range(8)]
+        # Customers arrive from below and the front of the queue stops around the
+        # screen's halfway mark, in front of the window; the rest trail downward
+        # (back toward where they came in), all kept above y=600 so the leaving
+        # logic can tell a queued customer from a served one.
+        self._queue_slots = [(QUEUE_X, QUEUE_FRONT_Y + i * 40) for i in range(8)]
         walk_lanes = ambient_street.service_lanes(
             config.SCREEN_H,
-            walk_x=QUEUE_X - 58,  # passersby stroll just in front of the queue
+            walk_x=PASSERBY_X,  # passersby stroll along the far-left kerb
         )
         self.street_life = ambient_street.StreetLife(
             walk_lanes,
@@ -188,7 +211,7 @@ class ServiceScene(GameScene):
     def _build_room(self) -> None:
         self.chef = (
             Entity()
-            .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 130))
+            .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 80))
             .add(Velocity())
             .add(Facing())
             .add(Collider(40, 40))
@@ -231,30 +254,37 @@ class ServiceScene(GameScene):
         self._add_layout_rect(window, "counter: window")
         self.counters = [top, right, window]
 
+        # Stations are zones, not sprites: their positions come from the saved
+        # layout's "stations" list if the in-truck editor (press L) has ever put
+        # one there; otherwise they fall back to the built-in cook/prep/window
+        # arrangement. Either way each is a solid collider tagged with a kind,
+        # and is drawn only as a coloured glow (see _draw_station_indicators).
         self.stations: list[Entity] = []
+        stations_data = layout.get("stations") if layout else None
+        if stations_data:
+            for s in stations_data:
+                self._add_station(_rect_from(s), s["kind"])
+        else:
+            self._add_default_stations(top, right, window)
+        self.register = next(
+            (st for st in self.stations if st.get(Station).kind == "register"), None)
 
-        # cook line: grills spread evenly across the top counter, clear of the
-        # right prep line's corner.
-        grill_img = content.asset_path("assets/images/equipment/grill.png")
+    def _zone_rect(self, cx: float, cy: float, size: int = STATION_SIZE) -> pygame.Rect:
+        return pygame.Rect(int(cx - size / 2), int(cy - size / 2), size, size)
+
+    def _add_default_stations(self, top, right, window) -> None:
+        """Built-in kitchen layout used until the editor saves a custom one:
+        grills spread across the top counter (cook line), fridge/pantry/produce
+        down the right counter (prep line), and the register in the window."""
         n = self.truck.get("cook_stations", 2)
         zone_l, zone_r = top.left + 24, right.left - 24
         for i in range(n):
             gx = zone_l + (zone_r - zone_l) * (i + 0.5) / n
-            self._add_station(gx, top.centery, "grill", grill_img)
-
-        # prep line: the gather stations run down the right counter. The chef visits
-        # these to pick up an order's raw ingredients before it can be cooked.
-        fridge_img = content.asset_path("assets/images/equipment/fridge.png")
-        prep_img = content.asset_path("assets/images/equipment/prep_table.png")
+            self._add_station(self._zone_rect(gx, top.centery), "grill")
         for i, kind in enumerate(("fridge", "pantry", "produce")):
             cy = right.top + right.height * (i + 0.5) / 3
-            self._add_station(right.centerx, cy, kind, fridge_img if kind == "fridge" else prep_img,
-                              categories=sl.STATION_CATEGORIES[kind])
-
-        # service window: the register sits on the left wall, facing the queue.
-        self.register = self._add_station(
-            window.centerx, window.centery, "register",
-            content.asset_path("assets/images/equipment/register.png"))
+            self._add_station(self._zone_rect(right.centerx, cy), kind)
+        self._add_station(self._zone_rect(window.centerx, window.centery), "register")
 
     def _add_layout_rect(self, r: pygame.Rect, label: str, required: bool = True) -> Entity:
         """A solid, invisible collider (a wall or built-in counter) — also
@@ -265,23 +295,28 @@ class ServiceScene(GameScene):
         the editor only lets those be moved/resized, not removed."""
         e = Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h))
         self.entities.append(e)
-        self._layout.append({"label": label, "entity": e, "required": required})
+        typ = "counter" if label.startswith("counter:") else "wall"
+        self._layout.append({"label": label, "entity": e, "required": required,
+                             "type": typ, "kind": None})
         return e
 
-    def _add_station(self, cx, cy, kind, img, categories=()) -> Entity:
-        """Seat a station into a counter: its collider is solid — the equipment
-        itself is the obstacle the chef bumps into — and its Transform is placed
-        so `_center` returns exactly (cx, cy) for interaction-range and sprite
-        centring."""
+    def _add_station(self, rect: pygame.Rect, kind: str) -> Entity:
+        """Register a station zone: a non-solid collider (the chef can walk
+        over it — it only marks the zone for the editor and _nearest_station)
+        tagged with a kind (which also fixes the ingredient categories it
+        stocks). No sprite — it reads on screen only as a coloured glow —
+        and it joins self._layout so the editor can move/resize/retag/delete
+        it like any other rect."""
         st = (
             Entity()
-            .add(Transform(cx - 24, cy - 24))
-            .add(Collider(48, 48))
-            .add(Station(kind, categories=categories))
-            .add(Sprite(img))
+            .add(Transform(rect.x, rect.y))
+            .add(Collider(rect.w, rect.h, solid=False))
+            .add(Station(kind, categories=sl.STATION_CATEGORIES.get(kind, ())))
         )
         self.stations.append(st)
         self.entities.append(st)
+        self._layout.append({"label": f"station: {kind}", "entity": st,
+                             "required": False, "type": "station", "kind": kind})
         return st
 
     # ---- customers ----
@@ -298,7 +333,7 @@ class ServiceScene(GameScene):
         order = self.rng.choice(list(self.makeable.keys()))
         c = (
             Entity()
-            .add(Transform(QUEUE_X, -40))
+            .add(Transform(QUEUE_X, config.SCREEN_H + 40))
             .add(Velocity())
             .add(Facing())
             .add(MoveTarget(slot[0], slot[1], speed=CUSTOMER_SPEED))
@@ -338,6 +373,7 @@ class ServiceScene(GameScene):
         st_ent = self._nearest_station()
         if not st_ent:
             return
+        self._station_flash[id(st_ent)] = STATION_FLASH_S
         st = st_ent.get(Station)
         carry = self.chef.get(Carry)
         if st.kind == "grill":
@@ -607,12 +643,18 @@ class ServiceScene(GameScene):
                 else:
                     removed = self._layout.pop(self._edit_sel)
                     self.entities.remove(removed["entity"])
+                    if removed["entity"] in self.stations:
+                        self.stations.remove(removed["entity"])
                     self._edit_sel = None
                     self._edit_msg = f"deleted {removed['label']}"
             return
         if ui.just_pressed(prev, cur, pygame.K_s):
             self._save_layout()
             return
+        for i, key in enumerate((pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5)):
+            if ui.just_pressed(prev, cur, key):
+                self._place_or_retag_station(STATION_KINDS[i], cur.mouse_pos)
+                return
 
         left = cur.mouse_pressed[0]
         press = left and not prev.mouse_pressed[0]
@@ -659,20 +701,42 @@ class ServiceScene(GameScene):
                     self._edit_msg = f"added {label}  {w}x{h} @ ({x},{y})"
             self._edit_drag = None
 
+    def _place_or_retag_station(self, kind: str, pos) -> None:
+        """Number-key action in the editor: if a station is selected, change its
+        kind (and the ingredient categories that ride along with it); otherwise
+        drop a fresh station zone of that kind at the mouse and select it."""
+        sel = self._edit_sel
+        if sel is not None and self._layout[sel].get("type") == "station":
+            item = self._layout[sel]
+            item["kind"] = kind
+            item["label"] = f"station: {kind}"
+            st = item["entity"].get(Station)
+            st.kind = kind
+            st.categories = sl.STATION_CATEGORIES.get(kind, ())
+            self._edit_msg = f"retagged station -> {kind}"
+        else:
+            self._add_station(self._zone_rect(pos[0], pos[1]), kind)
+            self._edit_sel = len(self._layout) - 1
+            self._edit_msg = f"added station: {kind} (drag to move, corner to resize)"
+
     def _save_layout(self) -> None:
-        walls, counters = [], {}
+        walls, counters, stations = [], {}, []
         for item in self._layout:
             rect = self._rect_of(item["entity"])
             rec = {"x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h}
-            if item["label"].startswith("counter: "):
+            typ = item.get("type")
+            if typ == "counter":
                 counters[item["label"].split(": ", 1)[1]] = rec
+            elif typ == "station":
+                stations.append({"kind": item["kind"], **rec})
             else:
                 walls.append(rec)
         path = content._CONTENT_DIR / "service_layout.json"
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({"walls": walls, "counters": counters}, f, indent=2)
+            json.dump({"walls": walls, "counters": counters, "stations": stations}, f, indent=2)
         content._cache.pop("service_layout", None)
-        self._edit_msg = f"saved {len(walls)} walls + {len(counters)} counters to service_layout.json"
+        self._edit_msg = (f"saved {len(walls)} walls + {len(counters)} counters "
+                          f"+ {len(stations)} stations to service_layout.json")
 
     def _draw_layout_editor(self, surface: pygame.Surface) -> None:
         """Overlay every wall/counter collider on top of the (frozen) live
@@ -683,7 +747,11 @@ class ServiceScene(GameScene):
         for i, item in enumerate(self._layout):
             rect = self._rect_of(item["entity"])
             sel = i == self._edit_sel
-            color = ui.ACCENT if sel else (ui.GOOD if item["required"] else ui.BAD)
+            if item.get("type") == "station":
+                base = STATION_GLOW.get(item["kind"], ui.WHITE)
+            else:
+                base = ui.GOOD if item["required"] else ui.BAD
+            color = ui.ACCENT if sel else base
             fill = pygame.Surface(rect.size, pygame.SRCALPHA)
             fill.fill((*color, 60))
             surface.blit(fill, rect.topleft)
@@ -699,7 +767,8 @@ class ServiceScene(GameScene):
             pygame.draw.rect(surface, ui.ACCENT, (x, y, w, h), width=2)
 
         ui.panel(surface, (0, 0, config.SCREEN_W, 24), (16, 18, 24))
-        ui.text(surface, a, "COLLIDER EDITOR  (green = built-in wall/counter, red = custom, gold = selected)",
+        ui.text(surface, a, "ZONE EDITOR  (green = wall/counter, red = custom, coloured = station, "
+                "gold = selected · keys 1-5 place/retag stations)",
                 (10, 4), size=13, color=ui.ACCENT)
         ui.panel(surface, (0, config.SCREEN_H - 22, config.SCREEN_W, 22), (16, 18, 24))
         ui.text(surface, a, self._edit_msg, (10, config.SCREEN_H - 18), size=12, color=ui.WHITE)
@@ -736,8 +805,8 @@ class ServiceScene(GameScene):
             self.editing = not self.editing
             self._edit_sel = None
             self._edit_drag = None
-            self._edit_msg = ("drag empty space: new · drag body: move · drag corner: resize"
-                               " · DEL delete · S save · L exit" if self.editing
+            self._edit_msg = ("drag: new wall · 1-5: place/retag station · drag body: move"
+                               " · drag corner: resize · DEL delete · S save · L exit" if self.editing
                                else "layout editor closed")
             return
         if self.editing:
@@ -816,6 +885,7 @@ class ServiceScene(GameScene):
         self.street_life.update(sim_dt)
         self.elapsed += sim_dt
         self.toast_t = max(0.0, self.toast_t - dt)
+        self._station_flash = {k: v - dt for k, v in self._station_flash.items() if v - dt > 0}
         self.event_notice_t = max(0.0, self.event_notice_t - dt)
         self._refresh_event_status()
         if self.elapsed >= self.shift_len:
@@ -858,7 +928,7 @@ class ServiceScene(GameScene):
         surface.fill(C_BG)
         self._draw_street(surface)
         self._draw_truck_image(surface)
-        self._draw_grill_glow(surface)
+        self._draw_station_indicators(surface)
         self._draw_sprites(surface)
         self._draw_grill_steam(surface)
         self._draw_street_life(surface)
@@ -894,19 +964,14 @@ class ServiceScene(GameScene):
             pygame.draw.line(surface, C_CURB_LO, (0, y), (walk.right - 6, y), 1)
 
     def _draw_truck_image(self, surface) -> None:
-        """Blit the painted kitchen-interior art into the truck footprint (cached
-        at the target size), on a soft drop shadow so it reads as a parked truck
-        sitting on the street rather than a flat panel."""
-        foot = self._truck_footprint()
+        """Blit the painted kitchen-interior art across the whole screen (cached
+        at the target size) as the scene backdrop — the chef/station/customer
+        positions are anchored to INTERIOR/QUEUE_X and don't move with it."""
+        size = (config.SCREEN_W, config.SCREEN_H)
         if not hasattr(self, "_truck_surf"):
             src = self.game.assets.image(content.asset_path(TRUCK_IMAGE))
-            self._truck_surf = pygame.transform.smoothscale(src, foot.size)
-        shadow = foot.inflate(18, 18)
-        shadow.move_ip(0, 8)
-        shadow_surf = pygame.Surface(shadow.size, pygame.SRCALPHA)
-        pygame.draw.rect(shadow_surf, (0, 0, 0, 80), shadow_surf.get_rect(), border_radius=16)
-        surface.blit(shadow_surf, shadow.topleft)
-        surface.blit(self._truck_surf, foot.topleft)
+            self._truck_surf = pygame.transform.smoothscale(src, size)
+        surface.blit(self._truck_surf, (0, 0))
 
     def _draw_street_life(self, surface) -> None:
         for feet_y, x, y, sprite, flip_x in self.street_life.positions():
@@ -956,26 +1021,49 @@ class ServiceScene(GameScene):
                 if st_ent.get(Station).kind == "grill"
                 and st_ent.get(Station).recipe_id and st_ent.get(Station).prep_left > 0]
 
-    def _glow_surface(self) -> pygame.Surface:
-        """Cheap radial warm-light falloff, built once: a few overlapping
-        translucent circles read as a soft pool of light when additively
-        blended over the counter."""
-        if not hasattr(self, "_glow_cache"):
-            size = 96
-            surf = pygame.Surface((size, size), pygame.SRCALPHA)
-            for radius, alpha in ((46, 18), (32, 26), (18, 34)):
-                pygame.draw.circle(surf, (255, 150, 60, alpha), (size // 2, size // 2), radius)
-            self._glow_cache = surf
-        return self._glow_cache
+    def _station_running(self, st_ent: Entity) -> bool:
+        """A station is "running" when it's actively doing work: a grill with a
+        dish still cooking on it. Other kinds have no sustained busy state — they
+        flash briefly on interaction instead (see self._station_flash)."""
+        st = st_ent.get(Station)
+        return st.kind == "grill" and st.recipe_id is not None and st.prep_left > 0
 
-    def _draw_grill_glow(self, surface) -> None:
-        """Warm light pooling under a grill while something's actively
-        cooking on it — drawn before sprites so it sits under the equipment."""
-        glow = self._glow_surface()
-        for st_ent in self._active_grills():
+    def _station_glow(self, color: tuple, radius: int) -> pygame.Surface:
+        """Cached radial pool of a station's colour — overlapping translucent
+        circles that read as soft light when additively blended over the floor."""
+        key = (color, radius)
+        surf = self._station_glow_cache.get(key)
+        if surf is None:
+            size = radius * 2
+            surf = pygame.Surface((size, size), pygame.SRCALPHA)
+            for r, alpha in ((radius, 20), (int(radius * 0.66), 30), (int(radius * 0.36), 42)):
+                pygame.draw.circle(surf, (*color, alpha), (radius, radius), r)
+            self._station_glow_cache[key] = surf
+        return surf
+
+    def _draw_station_indicators(self, surface) -> None:
+        """Each station reads only as a coloured glow now — no equipment sprite.
+        A faint pool + ring always marks where a zone is (and which kind, by
+        colour); it flares up and pulses while the station is running (a grill
+        mid-cook) or has just been used by the chef."""
+        pulse = 0.5 + 0.5 * math.sin(self.elapsed * 5.0)
+        for st_ent in self.stations:
+            st = st_ent.get(Station)
             cx, cy = _center(st_ent)
-            surface.blit(glow, glow.get_rect(center=(int(cx), int(cy) + 6)),
+            color = STATION_GLOW.get(st.kind, (200, 200, 200))
+            if self._station_running(st_ent):
+                intensity = 0.75 + 0.25 * pulse
+            else:
+                flash = self._station_flash.get(id(st_ent), 0.0) / STATION_FLASH_S
+                intensity = 0.3 + 0.6 * min(1.0, flash)
+            glow = self._station_glow(color, 46)
+            faded = glow.copy()
+            faded.set_alpha(int(255 * intensity))
+            surface.blit(faded, faded.get_rect(center=(int(cx), int(cy))),
                          special_flags=pygame.BLEND_RGBA_ADD)
+            ring = pygame.Surface((56, 56), pygame.SRCALPHA)
+            pygame.draw.circle(ring, (*color, int(90 + 120 * intensity)), (28, 28), 22, width=3)
+            surface.blit(ring, ring.get_rect(center=(int(cx), int(cy))))
 
     def _draw_grill_steam(self, surface) -> None:
         """A few rising, fading puffs above any actively cooking grill — a
@@ -1003,10 +1091,6 @@ class ServiceScene(GameScene):
             if c.get(Facing).left:
                 img = pygame.transform.flip(img, True, False)
             surface.blit(img, img.get_rect(midbottom=(int(t.x), int(t.y) + 22)))
-        for st in self.stations:
-            cx, cy = _center(st)
-            img = a.image(st.get(Sprite).image_path)
-            surface.blit(img, img.get_rect(center=(int(cx), int(cy))))
         cx, cy = _center(self.chef)
         self._blit_shadow(surface, int(cx), int(cy) + 20, 40)
         img = a.image(self.chef.get(Sprite).image_path)
@@ -1154,10 +1238,10 @@ class ServiceScene(GameScene):
             self.run.day, self.run.work_start_min,
             self.run.work_duration_min, self.elapsed,
         )
-        ui.text(surface, a, f"DAY {self.run.day} · {traffic.weekday_name(self.run.day)}  "
+        ui.text(surface, a, f"DAY {self.run.day} · {traffic.weekday_label(self.run.day)} · "
                 f"{self.location['name']}"
-                + ("  [RIVAL]" if self.location.get("rival_contested") else "")
-                + f"  demand {self.location.get('demand_multiplier', 1.0):.2f}x",
+                + (" [RIVAL]" if self.location.get("rival_contested") else "")
+                + f" · {self.location.get('demand_multiplier', 1.0):.2f}x",
                 (16, 550), size=16)
         if self.elapsed >= self.shift_len:
             grace_left = max(0.0, self.shift_len + CLOSE_GRACE_S - self.elapsed)
