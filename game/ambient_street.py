@@ -63,22 +63,18 @@ def supply_lanes(
 
 
 def service_lanes(
-    screen_w: int,
+    screen_h: int,
     *,
-    queue_y: float,
-    sidewalk_top: float,
+    walk_x: float,
     play_bottom: float = 540.0,
 ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
-    """Screen-space walk lane aligned to the service-scene kerb art.
-
-    ``queue_y`` / ``sidewalk_top`` must match ``ServiceScene``'s queue line and
-    ``_draw_street`` curb. Walkers use the same feet convention as customers
-    (lane y + 22 = sprite midbottom = feet).
+    """Screen-space walk lane for the service scene: a single vertical lane down
+    the left kerb, in front of the truck's service window, where the queue also
+    stands. ``walk_x`` is the column the passersby stroll along; they enter above
+    the screen and exit below it (or vice versa). Walkers use the same feet
+    convention as customers (lane point + 22 = sprite midbottom = feet).
     """
-    pad = 28.0
-    feet_y = min(queue_y + 28.0, play_bottom - 18.0)
-    walk_y = feet_y - 22.0
-    return [((-OFF_SCREEN_PAD, walk_y), (screen_w + OFF_SCREEN_PAD, walk_y))]
+    return [((walk_x, -OFF_SCREEN_PAD), (walk_x, play_bottom + OFF_SCREEN_PAD))]
 
 
 def _path_len(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -87,6 +83,14 @@ def _path_len(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 def _lerp(a: tuple[float, float], b: tuple[float, float], t: float) -> tuple[float, float]:
     return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+
+def passer_count(base: int, location: dict) -> int:
+    """Scale ambient foot traffic to match the parked spot's demand (same coupling
+    as ``service_logic.build_spawn_schedule``)."""
+    demand = location.get("demand_multiplier", 1.0)
+    contested = 0.72 if location.get("rival_contested") else 1.0
+    return max(2, round(base * demand * contested))
 
 
 class StreetLife:

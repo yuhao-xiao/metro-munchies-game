@@ -73,6 +73,12 @@ def button(
     return hovered
 
 
+def silhouette(img: pygame.Surface, color=(20, 16, 24, 235)) -> pygame.Surface:
+    """Solid-color cutout of img's opaque pixels, alpha elsewhere — a 'ghost'
+    icon for hinting what's needed somewhere without drawing any text."""
+    return pygame.mask.from_surface(img).to_surface(setcolor=color, unsetcolor=(0, 0, 0, 0))
+
+
 def bar(surface: pygame.Surface, rect, frac: float, color=GOOD, back=PANEL_HI) -> None:
     """A horizontal fill bar (patience/prep/freshness meters)."""
     r = pygame.Rect(rect)
@@ -230,6 +236,44 @@ def text_block(surface, assets, s: str, pos, size: int = 12, color=DIM,
         text(surface, assets, line, (x, y), size=size, color=color)
         y += lh
     return y
+
+
+# --------------------------------------------------------------------------- #
+# Persistent stock dock (SupplyScene + ServiceScene share this so the player
+# never has to open a menu to see what's in the truck)
+# --------------------------------------------------------------------------- #
+ICON_SIZE = 22
+# Left-edge sliver that's clear of both scenes' walkable area in every scene
+# that uses it: left of ServiceScene's truck interior, left of SupplyScene's
+# negotiation box, and above both scenes' bottom HUD bar.
+STOCK_DOCK = pygame.Rect(6, 8, 50, 524)
+
+
+def stock_dock(surface: pygame.Surface, assets: AssetStore, rect, entries,
+               title: str = "STOCK") -> None:
+    """A persistent narrow panel listing every ingredient currently in stock as
+    one icon + quantity row each. `entries` is `[(pre-scaled icon surface, qty)]`
+    (callers cache the scaled icons themselves, per _coin_icon-style convention,
+    since this redraws every frame). Rows that don't fit collapse into a "+N"
+    footer rather than silently disappearing."""
+    r = pygame.Rect(rect)
+    panel(surface, r, PANEL, border=DIM)
+    text(surface, assets, title, (r.centerx, r.y + 9), size=10, color=DIM, center=True)
+    row_h = 30
+    y = r.y + 20
+    shown = 0
+    for icon, qty in entries:
+        if y + row_h > r.bottom - 12:
+            break
+        surface.blit(icon, icon.get_rect(center=(r.centerx, y + ICON_SIZE // 2)))
+        color = BAD if qty <= 2 else WHITE
+        text(surface, assets, str(qty), (r.centerx, y + ICON_SIZE + 6), size=12,
+             color=color, center=True)
+        y += row_h
+        shown += 1
+    if shown < len(entries):
+        text(surface, assets, f"+{len(entries) - shown}", (r.centerx, r.bottom - 10),
+             size=11, color=DIM, center=True)
 
 
 def just_pressed(prev, cur, key: int) -> bool:

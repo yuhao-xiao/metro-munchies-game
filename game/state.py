@@ -68,3 +68,10 @@ class RunState:
     # ---- convenience read helpers (no mutation) ----
     def qty(self, ingredient: str) -> int:
         return sum(lot.qty for lot in self.inventory.get(ingredient, []))
+
+    def qty_incl_pending(self, ingredient: str) -> int:
+        """On-hand qty plus anything still in transit — "overall stock", i.e.
+        what you've committed to owning. Used by SupplyScene's stock dock; the
+        rush only cares about `qty()` since a delivery en route can't be cooked."""
+        pending = sum(d.qty for d in self.pending_deliveries if d.ingredient == ingredient)
+        return self.qty(ingredient) + pending
