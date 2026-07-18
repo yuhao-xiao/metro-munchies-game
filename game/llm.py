@@ -35,8 +35,21 @@ _TOOL = {
                     "type": "number",
                     "description": "The per-unit price the supplier is now willing to settle at.",
                 },
+                "buyer_offer_price": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "The per-unit price you understood the buyer to be offering in "
+                        "their latest message, converted onto the real fair/floor price "
+                        "scale above (reinterpret cents-per-pound, ranges, 'a bit less "
+                        "than X', 'same as last time' using the conversation history, "
+                        "etc.). Null if the message doesn't actually propose a price "
+                        "(e.g. it's a question, small talk, an accept/reject with no "
+                        "number, or only mentions a competitor's/other price for "
+                        "comparison rather than offering it themselves)."
+                    ),
+                },
             },
-            "required": ["reply", "proposed_price"],
+            "required": ["reply", "proposed_price", "buyer_offer_price"],
         },
     },
 }
@@ -122,9 +135,16 @@ def _system_prompt(
         f"relative (cheap/fair/generous) rather than anchoring to their literal number.\n\n"
         f"You have {rounds_left} round(s) left before you must decide to close the "
         f"deal or walk away.\n\n"
-        f"Every turn, call negotiation_move with your in-character reply and the "
-        f"per-unit price you're now willing to settle at, using the real scale above. "
-        f"You are the seller, so optimize your margin while keeping the deal alive: "
+        f"Every turn, call negotiation_move with your in-character reply, the "
+        f"per-unit price you're now willing to settle at, and buyer_offer_price — "
+        f"your best reading of the per-unit price (on this same real scale) the "
+        f"buyer just offered, or null if their message doesn't propose one. This "
+        f"is used to resolve the deal, so read the buyer's intent carefully rather "
+        f"than pattern-matching digits: convert units (cents/lb, ranges, 'a bit "
+        f"less than my last offer') onto the real scale, and don't count a price "
+        f"they mention only to compare against a competitor or a past vendor as "
+        f"their own offer. You are the seller, so optimize your margin while "
+        f"keeping the deal alive: "
         f"counter lower than your current ask only when the buyer gives a reason or "
         f"a serious offer, and keep your counter above the buyer's stated offer unless "
         f"you are accepting that offer. Never propose a price below the buyer's own "
@@ -159,8 +179,9 @@ def supplier_reply(
     it only steers tone here (warmer/curter dialogue); the actual price terms
     are already adjusted separately, before this call, by
     negotiation.relationship_adjusted_supplier. Returns
-    {"reply": str, "proposed_price": float} — the caller is responsible for
-    clamping proposed_price to a legal decision before resolving anything.
+    {"reply": str, "proposed_price": float, "buyer_offer_price": float | None} —
+    the caller is responsible for clamping proposed_price to a legal decision
+    before resolving anything.
     """
     client = _get_client()
     messages = [
@@ -181,4 +202,9 @@ def supplier_reply(
         tool_choice={"type": "function", "function": {"name": "negotiation_move"}},
     )
     args = json.loads(resp.choices[0].message.tool_calls[0].function.arguments)
-    return {"reply": args["reply"], "proposed_price": float(args["proposed_price"])}
+    buyer_offer_price = args.get("buyer_offer_price")
+    return {
+        "reply": args["reply"],
+        "proposed_price": float(args["proposed_price"]),
+        "buyer_offer_price": float(buyer_offer_price) if buyer_offer_price is not None else None,
+    }

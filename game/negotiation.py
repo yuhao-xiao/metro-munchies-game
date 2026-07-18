@@ -230,7 +230,13 @@ def customer_reaction(
 
 
 def extract_unit_offer(message: str) -> float | None:
-    """Best-effort parse of a buyer's per-unit offer from natural language."""
+    """Regex best-effort parse of a buyer's per-unit offer from natural language.
+
+    Used as a fallback in get_supplier_reaction() when the LLM's own reading
+    of the buyer's offer (buyer_offer_price from llm.supplier_reply) comes
+    back null — the LLM is the primary source of truth since it can use
+    conversation context and unit conversions this regex can't.
+    """
     candidates = []
     for match in _MONEY_RE.finditer(message):
         dollars, unit_price, cents, decimal = match.groups()
@@ -359,11 +365,17 @@ def get_supplier_reaction(
 
     fair = fair_unit_price(supplier, base_price, qty)
     floor = price_floor(supplier, base_price, qty)
-    buyer_offer = extract_unit_offer(player_message)
     voiced = llm.supplier_reply(
         supplier, fair, floor, qty, round_num, MAX_ROUNDS, message_history, player_message,
         hidden_quality=hidden_quality, relationship_score=relationship_score,
     )
+    # The LLM reads the buyer's offer in context (units, ranges, "same as last
+    # time" via message_history) far better than a regex can. Only fall back
+    # to the regex when the LLM itself didn't surface a number, as a safety
+    # net rather than the primary source of truth.
+    buyer_offer = voiced.get("buyer_offer_price")
+    if buyer_offer is None:
+        buyer_offer = extract_unit_offer(player_message)
     resolved = clamp_supplier_offer(
         supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num, buyer_offer
     )
