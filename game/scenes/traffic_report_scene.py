@@ -9,6 +9,7 @@ choosing tomorrow's parking spot.
 
 import pygame
 
+import content
 import hoods
 import map_view as mv
 import traffic
@@ -33,6 +34,10 @@ class TrafficReportScene(GameScene):
         want = day if day is not None else run.day
         self.day = want if want in self.data.history else (days[-1] if days else want)
         self.graph = traffic.load_graph()
+        truck_path = content.trucks()[run.truck_id]["sprite"]
+        self.truck_map_img = pygame.transform.smoothscale(
+            game.assets.image(content.asset_path(truck_path)), (36, 24)
+        )
         self.sel_hood = hoods.hood_at(run.park_pos) if run.park_pos \
             else next(iter(self.hoods))
         self.map_img = mv.load_map(game.assets)
@@ -186,7 +191,8 @@ class TrafficReportScene(GameScene):
         if self.run.park_pos:
             tv.draw_spot_pin(surface, a, "your truck",
                              self.cam.world_to_screen(*self.run.park_pos),
-                             self.t, parked=True, scale=0.8, label=True)
+                             self.t, parked=True, scale=0.8, label=True,
+                             truck_image=self.truck_map_img)
         surface.set_clip(prev_clip)
         pygame.draw.rect(surface, ui.DIM, MAP_PANEL, width=1)
         # weather / events for the viewed day
@@ -243,7 +249,7 @@ class TrafficReportScene(GameScene):
         chart = (px + 12, py + 48, pw - 24, ph - 92)
         ui.bar_chart(surface, chart, series, color=ui.PANEL_HI, vmax=vmax,
                      highlight=self.view.scrubber.bucket)
-        # lunch-window bracket + tick labels
+        # Full 24-hour axis; lunch remains a useful reference band.
         cr = pygame.Rect(chart)
         slot = cr.w / len(series)
         lx0 = int(cr.x + traffic.LUNCH_START * slot)
@@ -251,7 +257,7 @@ class TrafficReportScene(GameScene):
         pygame.draw.line(surface, ui.GOOD, (lx0, cr.bottom + 3), (lx1, cr.bottom + 3), 2)
         ui.text(surface, a, "lunch", ((lx0 + lx1) // 2, cr.bottom + 6), size=11,
                 color=ui.GOOD, center=True)
-        for b, lab in ((0, "7a"), (20, "12p"), (40, "5p")):
+        for b, lab in ((0, "12a"), (24, "6a"), (48, "12p"), (72, "6p")):
             ui.text(surface, a, lab, (int(cr.x + b * slot), cr.bottom + 18),
                     size=11, color=ui.DIM)
 

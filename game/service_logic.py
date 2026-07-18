@@ -120,30 +120,40 @@ def advance_spoilage(inventory: dict, days: int = 1) -> int:
     return spoiled
 
 
-def build_spawn_schedule(level_spawns: list, location: dict, rng) -> list:
-    """Turn a day's rush schedule into the customers that actually show, given the
-    parked location. The location decides *who* comes (its weighted crowd) and
-    *how many* (demand_multiplier, minus a share stolen by a rival if contested).
-    Pure and deterministic given `rng`. Returns a time-sorted list of
-    {"t", "customer"} dicts.
+def build_spawn_schedule(flow_profile: list, location: dict, rng,
+                         duration_min: int, shift_seconds: float,
+                         walkups_per_hour: float) -> list:
+    """Convert the selected curb's quarter-hour pedestrian flow into walk-ups.
+
+    ``flow_profile`` contains ratios against a representative NYC curb. The
+    level's conversion rate controls game balance; traffic controls when and how
+    many opportunities occur. Pure and deterministic given ``rng``.
     """
     crowd = location.get("crowd") or {}
     archetypes = list(crowd.keys())
     weights = list(crowd.values())
     contested = 0.72 if location.get("rival_contested") else 1.0
-    keep_p = min(1.0, location.get("demand_multiplier", 1.0)) * contested
-    extra_p = max(0.0, location.get("demand_multiplier", 1.0) - 1.0) * contested
 
-    def pick(default):
-        return rng.choices(archetypes, weights)[0] if archetypes else default
+    def pick():
+        return rng.choices(archetypes, weights)[0] if archetypes else "customer_student"
 
     out = []
-    for s in level_spawns:
-        if rng.random() <= keep_p:
-            out.append({"t": s["t"], "customer": pick(s["customer"])})
-        if extra_p and rng.random() <= extra_p:  # a busy spot draws an extra walk-up
-            jitter = rng.randint(-8, 8)
-            out.append({"t": max(0, s["t"] + jitter), "customer": pick(s["customer"])})
+    for sample in flow_profile:
+        # One sample is fifteen game minutes. Cap extremes so one graph anomaly
+        # cannot create an impossible queue.
+        ratio = max(0.15, min(2.5, sample.get("ratio", 0.0)))
+        expected = walkups_per_hour * 0.25 * ratio * contested
+        count = int(expected)
+        if rng.random() < expected - count:
+            count += 1
+        for _ in range(count):
+            game_min = min(
+                duration_min,
+                sample["offset_min"] + rng.uniform(0.0, 15.0),
+            )
+            t = game_min / max(1, duration_min) * shift_seconds
+            out.append({"t": min(max(0.5, t), max(0.5, shift_seconds - 0.5)),
+                        "customer": pick()})
     out.sort(key=lambda s: s["t"])
     return out
 

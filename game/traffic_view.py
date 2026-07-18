@@ -37,7 +37,7 @@ DOT_SPEED = (34.0, 60.0)   # world px/sec; fixed per dot at spawn (not playback-
 DOT_FADE_S = 0.4
 DOT_SIZE = 2
 # ---- playback ----
-PLAY_SPEED = 2.2           # buckets/sec -> a 48-bucket day loops in ~22s
+PLAY_SPEED = 4.4           # buckets/sec -> a 96-bucket day loops in ~22s
 # ---- heat layer ----
 HEAT_ALPHA = 190
 HEAT_W_MIN, HEAT_W_MAX = 2, 8
@@ -111,7 +111,8 @@ def pin_phases(ids) -> dict:
 
 
 def draw_spot_pin(surface, assets, name, pos, t, phase=0.0, *, selected=False,
-                  parked=False, contested=False, scale=1.0, label=True):
+                  parked=False, contested=False, scale=1.0, label=True,
+                  truck_image=None):
     """One pulsing location marker: halo ring, shadowed glossy disc, name tag."""
     hot = selected or parked
     color = ui.ACCENT if selected else (ui.GOOD if parked else ui.WHITE)
@@ -147,10 +148,12 @@ def draw_spot_pin(surface, assets, name, pos, t, phase=0.0, *, selected=False,
         pygame.draw.circle(surface, ui.BAD, (cx, cy), max(3, int(5 * scale)))
         pygame.draw.circle(surface, (16, 14, 20), (cx, cy), max(3, int(5 * scale)), 1)
     if parked:
-        ti = assets.image(content.asset_path("assets/images/ui/truck_icon.png"))
-        tsz = int(22 * scale)
-        surface.blit(pygame.transform.smoothscale(ti, (tsz, tsz)),
-                     (sx - tsz // 2, sy - r - tsz - 2))
+        if truck_image is None:
+            ti = assets.image(content.asset_path("assets/images/ui/truck_icon.png"))
+            tsz = int(22 * scale)
+            truck_image = pygame.transform.smoothscale(ti, (tsz, tsz))
+        surface.blit(truck_image,
+                     truck_image.get_rect(midbottom=(sx, sy - r - 2)))
 
     if label:
         size = 13 if hot else 12
@@ -380,6 +383,17 @@ class TrafficView:
         elif b != self._dot_bucket:   # clock jumped while frozen: show that moment
             self.dots.snapshot(self.day, b)
             self._dot_bucket = b
+
+    def follow(self, day, bucket_f: float, dt: float) -> None:
+        """Advance dots while an external gameplay clock drives the heatmap."""
+        if day != self.day:
+            self.day = day
+            self.dots.snapshot(day, bucket_f)
+        self.scrubber.playing = False
+        self.scrubber.max_f = bucket_f
+        self.scrubber.bucket_f = self.scrubber._clamp(bucket_f)
+        self.dots.update(dt, day, bucket_f)
+        self._dot_bucket = int(bucket_f)
 
     def draw(self, surface, transform) -> None:
         s, ox, oy = transform

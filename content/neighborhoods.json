@@ -5,6 +5,8 @@
     "radius": 95,
     "rent": 18.0,
     "demand_base": 0.95,
+    "activity_profile": "park_tourist",
+    "activity_scale": 1.0,
     "crowd": { "customer_family": 4, "customer_kid": 3, "customer_tourist": 3, "customer_cyclist": 2 },
     "tint": [90, 170, 90],
     "blurb": "Strollers and joggers. Cheap curb, weekend crowds."
@@ -15,6 +17,8 @@
     "radius": 80,
     "rent": 28.0,
     "demand_base": 0.95,
+    "activity_profile": "residential",
+    "activity_scale": 0.85,
     "crowd": { "customer_senior": 3, "customer_family": 3, "customer_student": 2, "customer_cyclist": 1 },
     "tint": [130, 160, 200],
     "blurb": "Quiet residential blocks. Steady, never frantic."
@@ -25,6 +29,8 @@
     "radius": 85,
     "rent": 34.0,
     "demand_base": 0.95,
+    "activity_profile": "residential",
+    "activity_scale": 0.9,
     "crowd": { "customer_senior": 3, "customer_business": 3, "customer_tourist": 2, "customer_family": 1 },
     "tint": [170, 150, 200],
     "blurb": "Old money. Polite queues, thin lunch rush."
@@ -35,6 +41,8 @@
     "radius": 88,
     "rent": 55.0,
     "demand_base": 1.1,
+    "activity_profile": "office_core",
+    "activity_scale": 1.35,
     "crowd": { "customer_business": 5, "customer_tourist": 3, "customer_foodie": 2, "customer_family": 1 },
     "tint": [240, 190, 90],
     "blurb": "Office towers. Priciest curb in the city, brutal lunch rush."
@@ -45,6 +53,8 @@
     "radius": 70,
     "rent": 30.0,
     "demand_base": 1.0,
+    "activity_profile": "mixed_commercial",
+    "activity_scale": 1.0,
     "crowd": { "customer_student": 3, "customer_construction": 3, "customer_foodie": 2, "customer_tourist": 1 },
     "tint": [220, 130, 90],
     "blurb": "Crews, theatres and cheap eats. Grinds all day."
@@ -55,6 +65,8 @@
     "radius": 70,
     "rent": 44.0,
     "demand_base": 1.08,
+    "activity_profile": "mixed_commercial",
+    "activity_scale": 1.15,
     "crowd": { "customer_foodie": 4, "customer_student": 3, "customer_tourist": 2, "customer_senior": 1 },
     "tint": [230, 160, 110],
     "blurb": "Greenmarket crowds. Foodies who know what they want."
@@ -65,6 +77,8 @@
     "radius": 66,
     "rent": 38.0,
     "demand_base": 1.02,
+    "activity_profile": "nightlife",
+    "activity_scale": 1.1,
     "crowd": { "customer_student": 4, "customer_foodie": 3, "customer_cyclist": 2, "customer_tourist": 1 },
     "tint": [200, 140, 180],
     "blurb": "Students and shoppers. Late, loose lunch hours."
@@ -75,6 +89,8 @@
     "radius": 62,
     "rent": 26.0,
     "demand_base": 0.98,
+    "activity_profile": "nightlife",
+    "activity_scale": 1.2,
     "crowd": { "customer_student": 4, "customer_foodie": 2, "customer_construction": 2, "customer_cyclist": 1 },
     "tint": [180, 120, 150],
     "blurb": "Cheap rent, scrappy crowd, generous tippers late."
@@ -85,6 +101,8 @@
     "radius": 72,
     "rent": 46.0,
     "demand_base": 1.06,
+    "activity_profile": "office_core",
+    "activity_scale": 0.95,
     "crowd": { "customer_business": 5, "customer_construction": 2, "customer_tourist": 2 },
     "tint": [120, 180, 210],
     "blurb": "Suits on the clock. Vicious 12-to-2, dead by four."
@@ -95,6 +113,8 @@
     "radius": 130,
     "rent": 20.0,
     "demand_base": 0.92,
+    "activity_profile": "residential",
+    "activity_scale": 0.85,
     "crowd": { "customer_construction": 4, "customer_student": 3, "customer_cyclist": 2, "customer_family": 1 },
     "tint": [150, 190, 130],
     "blurb": "Cheapest curb going. Sparse, but it's yours."
@@ -105,6 +125,8 @@
     "radius": 120,
     "rent": 16.0,
     "demand_base": 0.9,
+    "activity_profile": "industrial_commuter",
+    "activity_scale": 0.8,
     "crowd": { "customer_construction": 4, "customer_family": 2, "customer_senior": 2, "customer_student": 1 },
     "tint": [170, 200, 160],
     "blurb": "Warehouses and commuters. Quiet, but almost free."

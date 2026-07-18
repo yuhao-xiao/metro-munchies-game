@@ -7,18 +7,6 @@
   "truck": "truck_burger",
   "location_tile": "assets/images/tiles/plaza.png",
   "unlocked_suppliers": ["wholesale_market", "bakery", "butcher", "produce_farm"],
-  "goal_revenue": 120.00,
-  "shift_length_s": 300,
-  "customer_spawns": [
-    { "t": 10,  "customer": "customer_student" },
-    { "t": 30,  "customer": "customer_business" },
-    { "t": 55,  "customer": "customer_construction" },
-    { "t": 80,  "customer": "customer_student" },
-    { "t": 110, "customer": "customer_family" },
-    { "t": 140, "customer": "customer_tourist" },
-    { "t": 175, "customer": "customer_construction" },
-    { "t": 210, "customer": "customer_business" },
-    { "t": 245, "customer": "customer_kid" },
-    { "t": 275, "customer": "customer_family" }
-  ]
+  "goal_revenue": 70.00,
+  "walkups_per_hour": 1.0
 }

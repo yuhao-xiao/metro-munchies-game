@@ -8,6 +8,7 @@ import pygame
 
 import content
 import service_logic as sl
+import traffic
 import ui
 from engine import config
 from scenes.base import GameScene
@@ -103,6 +104,9 @@ class DaySummaryScene(GameScene):
         verdict = "GOAL MET" if self.hit_goal else "MISSED GOAL"
         ui.text(surface, a, verdict, (cx, 116), size=22,
                 color=ui.GOOD if self.hit_goal else ui.BAD, center=True)
+        ui.text(surface, a, traffic.shift_label(
+            self.run.day, self.run.work_start_min, self.run.work_duration_min),
+            (cx, 145), size=14, color=ui.DIM, center=True)
 
         rows = [
             ("Revenue", f"${self.stats['revenue']:.2f}  (goal ${self.goal:.0f})"),

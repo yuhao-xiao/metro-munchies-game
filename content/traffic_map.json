@@ -1,44 +1,12 @@
 {
   "meta": {
     "bucket_minutes": 15,
-    "num_buckets": 48,
-    "day_start_hour": 7,
+    "num_buckets": 96,
+    "day_start_hour": 0,
     "walk_px_per_min": 16.0,
     "world_w": 1400,
     "world_h": 764,
     "map_image": "assets/images/map/nyc_map.png"
-  },
-  "profiles": {
-    "office": {
-      "morning": 10.0,
-      "midday": 3.0,
-      "afternoon": 2.0,
-      "evening": 0.5
-    },
-    "food": {
-      "morning": 1.0,
-      "midday": 10.0,
-      "afternoon": 3.0,
-      "evening": 3.0
-    },
-    "park": {
-      "morning": 2.0,
-      "midday": 3.0,
-      "afternoon": 5.0,
-      "evening": 6.0
-    },
-    "tourist": {
-      "morning": 2.0,
-      "midday": 4.0,
-      "afternoon": 6.0,
-      "evening": 6.0
-    },
-    "residential": {
-      "morning": 1.0,
-      "midday": 1.0,
-      "afternoon": 3.0,
-      "evening": 9.0
-    }
   },
   "nodes": {
     "z_park": {
