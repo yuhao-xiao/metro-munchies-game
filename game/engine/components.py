@@ -71,7 +71,8 @@ class Customer:
     tip_rate: float
     preferred_cuisine: str
     order_recipe: str
-    # approaching -> queued -> waiting -> served/leaving
+    # approaching -> waiting (in line, order not yet taken) -> ordered (order
+    # taken, waiting on food) -> served/leaving
     state: str = "approaching"
 
 
@@ -80,13 +81,15 @@ class Station:
     kind: str  # "grill"/"register", or an ingredient station: "fridge"/"pantry"/"produce"
     recipe_id: str | None = None  # dish currently cooking, or ready dish when prep_left == 0
     prep_left: float = 0.0  # seconds of cooking remaining; 0 with a recipe_id means "ready"
+    batch_qty: int = 1  # how many portions of recipe_id this grill is cooking together
     categories: tuple[str, ...] = ()  # ingredient categories an ingredient-station stocks
 
 
 @dataclass
 class Carry:
-    item: str | None = None  # recipe id of the plated (finished) dish the chef is holding
-    order: str | None = None  # recipe the chef is gathering/cooking for
+    items: list = field(default_factory=list)  # plated (finished) dishes ready to serve
+    order: str | None = None  # recipe the chef is gathering/cooking for (maybe a batch)
+    order_qty: int = 1  # how many portions of `order` are being gathered/cooked together
     gathered: set = field(default_factory=set)  # ingredient ids already picked up for `order`
 
 

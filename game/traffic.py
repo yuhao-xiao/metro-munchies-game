@@ -200,7 +200,11 @@ def foot_at(day_traffic: DayTraffic, graph: TrafficGraph, pos, radius: float = 7
 
 
 def _spot_edge_weights(graph: TrafficGraph, pos, radius: float = SPOT_RADIUS) -> list:
-    """Nearby edge weights for one position; geometry is evaluated only once."""
+    """Nearby edge weights for one position; geometry is evaluated only once.
+    No spot picked yet (pos is None) means no nearby edges — same neutral
+    default `spot_location` uses before the player parks anywhere."""
+    if pos is None:
+        return []
     weights = []
     for ei, line in enumerate(graph.polylines):
         d, _ = _dist_to_edge(line, pos)

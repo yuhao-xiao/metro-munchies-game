@@ -9,12 +9,24 @@ Coordinate convention (matches the engine): an entity with a Collider has its
 Transform at the collider's TOP-LEFT. `_center()` converts to a centre point for
 distance checks and centred sprite blits. Customers carry no collider, so their
 Transform is used directly as a centre point.
+
+Customer/order flow: several customers can be queued at once, each showing a
+face-down "?" ticket. The chef must visit the register to *take* a waiting
+customer's order (revealing their ticket) before it becomes fillable — this is
+what lets multiple customers queue up with real orders to work through, rather
+than the kitchen already knowing what everyone wants. Once two or more taken
+orders want the same recipe, gathering for one batches in every matching order
+(up to MAX_BATCH, limited by stock) into a single cook — one trip to the
+stations and one grill timer produces several plated dishes at once.
 """
 
+import math
 import random
+from collections import Counter
 
 import pygame
 
+import ambient_street
 import content
 import negotiation as neg
 import service_logic as sl
@@ -49,10 +61,36 @@ from scenes.base import GameScene
 COOK_TIME_SCALE = 0.15  # recipe prep_time_s is realistic; scale down for playability
 CHEF_SPEED = 300.0
 INTERACT_RANGE = 90.0
-INTERIOR = pygame.Rect(60, 90, 680, 320)  # walkable truck interior (top-left origin)
+MAX_BATCH = 3  # most portions of one recipe a single gather-and-cook pass can produce
+INTERIOR = pygame.Rect(222, 82, 556, 332)  # walkable truck interior (top-left origin)
 WALL = 22
 CDEPTH = 72  # depth of the built-in counters that line the truck walls
-QUEUE_Y = 486  # customers wait just below the service window, outside the truck
+QUEUE_X = 150  # customers queue on the sidewalk to the LEFT of the service window
+CUSTOMER_SPEED = 100.0  # walk-up / walk-off pace on the kerb
+TRUCK_IMAGE = "assets/images/truck.png"  # painted kitchen interior backdrop
+
+# ---- render palette (visual only; never affects gameplay/collision) ----
+C_BG = (22, 20, 26)          # letterbox behind everything
+C_ASPHALT = (48, 46, 55)     # road the truck is parked on
+C_SIDEWALK = (70, 68, 77)    # slab the queue stands on
+C_CURB_HI = (94, 92, 102)
+C_CURB_LO = (38, 36, 44)
+C_TRUCK_BODY = (60, 46, 42)  # warm painted truck shell
+C_TRUCK_TRIM = (150, 110, 70)
+C_TRUCK_BEVEL = (86, 66, 56)
+C_RIVET = (120, 92, 66)
+C_FLOOR_A = (98, 76, 62)     # kitchen floor checker
+C_FLOOR_B = (88, 68, 56)
+C_STEEL = (150, 156, 164)    # brushed stainless counter top
+C_STEEL_HI = (182, 188, 196)
+C_STEEL_LO = (96, 100, 108)  # counter cabinet / edge
+C_AWNING_A = (198, 78, 70)   # order-window awning stripes
+C_AWNING_B = (232, 224, 210)
+C_RACK = (40, 36, 40)        # hanging pot rack / ticket rail ironwork
+C_RACK_HI = (92, 86, 88)
+C_TICKET = (232, 224, 202)   # blank order-chit paper on the ticket rail
+C_TICKET_LO = (150, 130, 90)
+HINT_ICON_SIZE = 26  # floating silhouette hints above stations (world-space)
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -76,6 +114,9 @@ class ServiceScene(GameScene):
         self.haggle = None  # active register price negotiation, or None
         self.toast = ""
         self.toast_t = 0.0
+        self._inv_icons: dict[str, pygame.Surface] = {}
+        self._dish_icons: dict[str, pygame.Surface] = {}
+        self._hint_icons: dict[str, pygame.Surface] = {}
 
         run.today = {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0}
 
@@ -97,8 +138,16 @@ class ServiceScene(GameScene):
             profile, self.location, self.rng, run.work_duration_min,
             self.shift_len, self.level["walkups_per_hour"],
         )
-        self._queue_slots = [(660, QUEUE_Y), (588, QUEUE_Y), (516, QUEUE_Y),
-                             (444, QUEUE_Y), (372, QUEUE_Y), (300, QUEUE_Y)]
+        self._queue_slots = [(QUEUE_X, 140 + i * 46) for i in range(8)]
+        walk_lanes = ambient_street.service_lanes(
+            config.SCREEN_H,
+            walk_x=QUEUE_X - 58,  # passersby stroll just in front of the queue
+        )
+        self.street_life = ambient_street.StreetLife(
+            walk_lanes,
+            seed=run.seed + run.day + 91,
+            max_passers=ambient_street.passer_count(14, self.location),
+        )
 
     # ---- setup ----
     def _prestock_if_empty(self) -> None:
@@ -132,39 +181,40 @@ class ServiceScene(GameScene):
         ):
             self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
 
-        # Built-in counters line the walls: a cook line across the top, a prep line
-        # down the left, and the service window at the bottom-right. They are solid
-        # (the chef works *in front of* them, never through them) and each station
-        # is a non-solid feature seated into the counter's work surface, so the
-        # kitchen reads as one continuous space instead of icons on the floor.
-        top = pygame.Rect(INTERIOR.left, INTERIOR.top, INTERIOR.w, CDEPTH)
-        left = pygame.Rect(INTERIOR.left, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
-        window = pygame.Rect(INTERIOR.right - 96, INTERIOR.bottom - CDEPTH, 96, CDEPTH)
-        self.counters = [top, left, window]
+        # Built-in counters line the walls: the service window down the LEFT wall
+        # (facing the queue on the sidewalk), a cook line across the top, and a
+        # prep line down the right. They are solid (the chef works *in front of*
+        # them, never through them) and each station is a non-solid feature seated
+        # into the counter's work surface, so the kitchen reads as one continuous
+        # space instead of icons on the floor.
+        window = pygame.Rect(INTERIOR.left, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
+        top = pygame.Rect(INTERIOR.left + CDEPTH, INTERIOR.top, INTERIOR.w - CDEPTH, CDEPTH)
+        right = pygame.Rect(INTERIOR.right - CDEPTH, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
+        self.counters = [top, right, window]
         for r in self.counters:
             self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
 
         self.stations: list[Entity] = []
 
         # cook line: grills spread evenly across the top counter, clear of the
-        # left prep line's corner.
+        # right prep line's corner.
         grill_img = content.asset_path("assets/images/equipment/grill.png")
         n = self.truck.get("cook_stations", 2)
-        zone_l, zone_r = left.right + 24, top.right - 40
+        zone_l, zone_r = top.left + 24, right.left - 24
         for i in range(n):
             gx = zone_l + (zone_r - zone_l) * (i + 0.5) / n
             self._add_station(gx, top.centery, "grill", grill_img)
 
-        # prep line: the gather stations run down the left counter. The chef visits
+        # prep line: the gather stations run down the right counter. The chef visits
         # these to pick up an order's raw ingredients before it can be cooked.
         fridge_img = content.asset_path("assets/images/equipment/fridge.png")
         prep_img = content.asset_path("assets/images/equipment/prep_table.png")
         for i, kind in enumerate(("fridge", "pantry", "produce")):
-            cy = left.top + left.height * (i + 0.5) / 3
-            self._add_station(left.centerx, cy, kind, fridge_img if kind == "fridge" else prep_img,
+            cy = right.top + right.height * (i + 0.5) / 3
+            self._add_station(right.centerx, cy, kind, fridge_img if kind == "fridge" else prep_img,
                               categories=sl.STATION_CATEGORIES[kind])
 
-        # service window: the register sits at the bottom-right, facing the queue.
+        # service window: the register sits on the left wall, facing the queue.
         self.register = self._add_station(
             window.centerx, window.centery, "register",
             content.asset_path("assets/images/equipment/register.png"))
@@ -191,16 +241,16 @@ class ServiceScene(GameScene):
     def _spawn_customer(self, archetype: str) -> None:
         taken = {(round(c.get(MoveTarget).x), round(c.get(MoveTarget).y))
                  for c in self._customers()
-                 if c.get(Customer).state in ("approaching", "queued", "waiting")}
+                 if c.get(Customer).state in ("approaching", "waiting", "ordered")}
         slot = next((s for s in self._queue_slots if s not in taken), self._queue_slots[-1])
 
         data = content.customers()[archetype]
         order = self.rng.choice(list(self.makeable.keys()))
         c = (
             Entity()
-            .add(Transform(config.SCREEN_W + 20, QUEUE_Y))
+            .add(Transform(QUEUE_X, -40))
             .add(Velocity())
-            .add(MoveTarget(slot[0], slot[1], speed=70.0))
+            .add(MoveTarget(slot[0], slot[1], speed=CUSTOMER_SPEED))
             .add(Customer(
                 archetype=archetype,
                 patience_max=float(data["patience_s"]),
@@ -217,8 +267,7 @@ class ServiceScene(GameScene):
     def _recipes_in_progress(self) -> list[str]:
         prog = [st.get(Station).recipe_id for st in self.stations if st.get(Station).recipe_id]
         carry = self.chef.get(Carry)
-        if carry.item:
-            prog.append(carry.item)
+        prog.extend(carry.items)
         if carry.order:  # an order in hand (gathering/ready) isn't up for grabs again
             prog.append(carry.order)
         return prog
@@ -241,38 +290,46 @@ class ServiceScene(GameScene):
         st = st_ent.get(Station)
         carry = self.chef.get(Carry)
         if st.kind == "grill":
-            if st.recipe_id and st.prep_left <= 0.0 and carry.item is None:
-                carry.item = st.recipe_id
+            if st.recipe_id and st.prep_left <= 0.0 and not carry.items:
+                carry.items = [st.recipe_id] * st.batch_qty
+                name = self.makeable[st.recipe_id]["name"]
+                qty = f"{st.batch_qty}x " if st.batch_qty > 1 else ""
+                self._say(f"Plated {qty}{name}")
                 st.recipe_id = None
-                self._say(f"Plated {self.makeable[carry.item]['name']}")
-            elif st.recipe_id is None and carry.item is None and carry.order:
+                st.batch_qty = 1
+            elif st.recipe_id is None and not carry.items and carry.order:
                 if sl.is_fully_gathered(self.makeable[carry.order], carry.gathered):
                     self._start_cook(st)
                 else:
-                    self._say(self._shopping_list_str(carry))
+                    self._say("Still missing ingredients")
         elif st.kind in ("fridge", "pantry", "produce"):
             self._gather(st)
-        elif st.kind == "register" and carry.item:
-            self._open_register(carry)
+        elif st.kind == "register":
+            if carry.items:
+                self._open_register(carry)
+            else:
+                self._take_order()
 
     def _gather(self, st: Station) -> None:
-        """Pick up this station's share of an order's ingredients. Assigns the chef
-        an order on first touch, then spends (FEFO) the ingredients this station
-        stocks. Ingredients leave inventory the moment they're gathered."""
+        """Pick up this station's share of a batch's ingredients. Assigns the chef
+        an order (batching every taken order for the same recipe, up to MAX_BATCH)
+        on first touch, then spends (FEFO) the ingredients this station stocks,
+        scaled by the batch size. Ingredients leave inventory the moment they're
+        gathered."""
         carry = self.chef.get(Carry)
-        if carry.item is not None:
-            self._say("Hands full — serve the dish first")
+        if carry.items:
+            self._say("Hands full — serve those dishes first")
             return
         if carry.order is None:
-            waiting = [c.get(Customer).order_recipe for c in self._customers()
-                       if c.get(Customer).state == "waiting"]
-            order = sl.choose_order(
-                waiting, self._recipes_in_progress(), self.run.inventory, self.makeable
+            ordered = [c.get(Customer).order_recipe for c in self._customers()
+                       if c.get(Customer).state == "ordered"]
+            picked = sl.choose_batch(
+                ordered, self._recipes_in_progress(), self.run.inventory, self.makeable, MAX_BATCH
             )
-            if order is None:
+            if picked is None:
                 self._say("No fillable order / out of stock")
                 return
-            carry.order = order
+            carry.order, carry.order_qty = picked
             carry.gathered = set()
         r = self.makeable[carry.order]
         category_of = {ing: content.ingredients()[ing]["category"] for ing in r["ingredients"]}
@@ -281,20 +338,26 @@ class ServiceScene(GameScene):
             self._say(f"Nothing here for {r['name']}")
             return
         for ing in ings:
-            if sl.deduct_one(self.run.inventory, ing, r["ingredients"][ing]):
+            if sl.deduct_one(self.run.inventory, ing, r["ingredients"][ing] * carry.order_qty):
                 carry.gathered.add(ing)
         grabbed = ", ".join(content.ingredients()[i]["name"] for i in ings)
-        self._say(f"Grabbed {grabbed}")
+        qty = f" x{carry.order_qty}" if carry.order_qty > 1 else ""
+        self._say(f"Grabbed {grabbed}{qty}")
 
     def _start_cook(self, st: Station) -> None:
-        """Cook the order the chef has finished gathering. Ingredients were already
-        spent during gathering, so this only starts the timer and frees the chef."""
+        """Cook the batch the chef has finished gathering. Ingredients were already
+        spent during gathering, so this only starts the timer and frees the chef —
+        cook time doesn't scale with batch size, which is the whole point of
+        batching several orders of the same dish together."""
         carry = self.chef.get(Carry)
         r = self.makeable[carry.order]
         st.recipe_id = carry.order
+        st.batch_qty = carry.order_qty
         st.prep_left = r["prep_time_s"] * COOK_TIME_SCALE
-        self._say(f"Cooking {r['name']}")
+        qty = f"{carry.order_qty}x " if carry.order_qty > 1 else ""
+        self._say(f"Cooking {qty}{r['name']}")
         carry.order = None
+        carry.order_qty = 1
         carry.gathered = set()
 
     # ---- shopping list (which station holds each still-needed ingredient) ----
@@ -305,28 +368,36 @@ class ServiceScene(GameScene):
                 return station
         return "?"
 
-    def _shopping_list_str(self, carry: Carry) -> str:
-        r = self.makeable[carry.order]
-        remaining = [ing for ing in r["ingredients"] if ing not in carry.gathered]
-        parts = ", ".join(
-            f"{content.ingredients()[ing]['name']} ({self._station_of(ing).upper()})"
-            for ing in remaining
-        )
-        return f"{r['name']} — need: {parts}"
+    def _take_order(self) -> None:
+        """Take the order of the customer most at risk of leaving among those
+        still waiting to order — the register step that reveals a queued
+        customer's ticket and makes their dish fillable. Several customers can
+        be queued up at once with their order not yet taken."""
+        candidates = [c for c in self._customers() if c.get(Customer).state == "waiting"]
+        if not candidates:
+            self._say("No one waiting to order")
+            return
+        c = min(candidates, key=lambda c: c.get(Customer).patience_left)
+        cust = c.get(Customer)
+        cust.state = "ordered"
+        name = content.customers()[cust.archetype]["name"]
+        dish = self.makeable[cust.order_recipe]["name"]
+        self._say(f"Order taken: {dish} for {name}")
 
     def _open_register(self, carry: Carry) -> None:
-        """Start talking price with the matching customer (M4 haggle overlay).
-        The rush keeps running underneath — the customer's own patience is the
-        clock, and other customers keep waiting."""
+        """Start talking price with a matching customer whose order has been
+        taken (M4 haggle overlay). The rush keeps running underneath — the
+        customer's own patience is the clock, and other customers keep waiting."""
+        dish = carry.items[0]
         for c in self._customers():
             cust = c.get(Customer)
-            if cust.state == "waiting" and cust.order_recipe == carry.item:
-                list_price = self.makeable[carry.item]["sell_price"]
+            if cust.state == "ordered" and cust.order_recipe == dish:
+                list_price = self.makeable[dish]["sell_price"]
                 self.haggle = {"cust": c, "price": round(list_price, 2), "list": list_price,
                                "round": 0, "counter": None,
                                "msg": "Set your price, then Propose (or serve at list)."}
                 return
-        self._say("Nobody ordered that")
+        self._say("Nobody here ordered that")
 
     def _complete_sale(self, c: Entity, price: float) -> None:
         cust = c.get(Customer)
@@ -338,8 +409,8 @@ class ServiceScene(GameScene):
         self.run.reputation = min(5.0, self.run.reputation + 0.02)
         cust.state = "leaving"
         mt = c.get(MoveTarget)
-        mt.x, mt.y, mt.arrived = -60, QUEUE_Y, False
-        self.chef.get(Carry).item = None
+        mt.x, mt.y, mt.arrived = QUEUE_X, 640, False
+        self.chef.get(Carry).items.remove(cust.order_recipe)
         self.haggle = None
         self._say(f"Sold for ${money['total']:.2f}!")
 
@@ -418,7 +489,7 @@ class ServiceScene(GameScene):
         collision_x_system(self.entities)
         movement_y_system(self.entities, dt)
         collision_y_system(self.entities)
-        patience_system(self.entities, dt)
+        patience_system(self.entities, dt, slowed=self.haggle["cust"] if self.haggle else None)
         cooking_system(self.entities, dt)
 
         for c in self._customers():
@@ -426,16 +497,16 @@ class ServiceScene(GameScene):
             mt = c.get(MoveTarget)
             if cust.state == "approaching" and mt.arrived:
                 cust.state = "waiting"
-            elif cust.state == "leaving" and mt.x > -50:
+            elif cust.state == "leaving" and mt.y < 600:
                 # patience_system flagged a timeout (a served customer already has
-                # mt.x == -60); count the lost sale exactly once, then walk them off
+                # mt.y == 640); count the lost sale exactly once, then walk them off
                 self.run.today["lost"] += 1
                 self.run.reputation = max(0.0, self.run.reputation - 0.08)
-                mt.x, mt.y, mt.arrived = -60, QUEUE_Y, False
+                mt.x, mt.y, mt.arrived = QUEUE_X, 640, False
                 self._say(f"{content.customers()[cust.archetype]['name']} left!")
 
         # if the customer we're haggling with gave up, drop the overlay
-        if self.haggle and self.haggle["cust"].get(Customer).state != "waiting":
+        if self.haggle and self.haggle["cust"].get(Customer).state != "ordered":
             self.haggle = None
 
         if self.want_interact:
@@ -444,9 +515,10 @@ class ServiceScene(GameScene):
 
         self.entities = [e for e in self.entities
                          if not (e.get(Customer) and e.get(Customer).state == "leaving"
-                                 and e.get(Transform).x <= -50)]
+                                 and e.get(Transform).y >= 600)]
 
         self._spawn_due()
+        self.street_life.update(dt)
         self.elapsed += dt
         self.toast_t = max(0.0, self.toast_t - dt)
         if self.elapsed >= self.shift_len and not self._active_customers():
@@ -471,22 +543,69 @@ class ServiceScene(GameScene):
 
     # ---- render ----
     def render(self, surface: pygame.Surface) -> None:
-        surface.fill((30, 26, 30))
-        pygame.draw.rect(surface, (54, 52, 58), (0, QUEUE_Y - 46, config.SCREEN_W, 200))
-        floor = INTERIOR.inflate(2 * WALL, 2 * WALL)
-        pygame.draw.rect(surface, (70, 52, 44), floor, border_radius=8)
-        pygame.draw.rect(surface, (150, 110, 70), floor, width=3, border_radius=8)
-        pygame.draw.rect(surface, (92, 70, 58), INTERIOR)
-
-        self._draw_counters(surface)
+        surface.fill(C_BG)
+        self._draw_street(surface)
+        self._draw_truck_image(surface)
+        self._draw_grill_glow(surface)
         self._draw_sprites(surface)
+        self._draw_grill_steam(surface)
+        self._draw_street_life(surface)
         self._draw_station_state(surface)
         self._draw_customer_tickets(surface)
-        self._draw_shopping_list(surface)
+        self._draw_gather_hints(surface)
         self._draw_hud(surface)
         self._draw_map_hint(surface)
+        ui.stock_dock(surface, self.game.assets, ui.STOCK_DOCK, self._inhand_entries(),
+                      title="IN HAND")
         if self.haggle:
             self._draw_haggle(surface)
+
+    # ---- scenery (visual only) ----
+    def _truck_footprint(self) -> pygame.Rect:
+        """Screen rect the painted truck image fills (interior plus its walls)."""
+        return INTERIOR.inflate(2 * WALL, 2 * WALL)
+
+    def _draw_street(self, surface) -> None:
+        """The kerb the truck is parked at: dark asphalt with a raised sidewalk
+        slab down the LEFT that the queue stands on, and a painted curb where the
+        sidewalk meets the truck's service side."""
+        play = pygame.Rect(0, 0, config.SCREEN_W, 540)
+        pygame.draw.rect(surface, C_ASPHALT, play)
+        foot = self._truck_footprint()
+        walk = pygame.Rect(0, 0, foot.left, 540)
+        pygame.draw.rect(surface, C_SIDEWALK, walk)
+        pygame.draw.line(surface, C_CURB_LO, (walk.right, 0), (walk.right, 540), 3)
+        pygame.draw.line(surface, C_CURB_HI, (walk.right - 3, 0), (walk.right - 3, 540), 1)
+        for y in range(48, 540, 96):  # painted expansion joints for texture
+            pygame.draw.line(surface, C_CURB_LO, (0, y), (walk.right - 6, y), 1)
+
+    def _draw_truck_image(self, surface) -> None:
+        """Blit the painted kitchen-interior art into the truck footprint (cached
+        at the target size), on a soft drop shadow so it reads as a parked truck
+        sitting on the street rather than a flat panel."""
+        foot = self._truck_footprint()
+        if not hasattr(self, "_truck_surf"):
+            src = self.game.assets.image(content.asset_path(TRUCK_IMAGE))
+            self._truck_surf = pygame.transform.smoothscale(src, foot.size)
+        shadow = foot.inflate(18, 18)
+        shadow.move_ip(0, 8)
+        shadow_surf = pygame.Surface(shadow.size, pygame.SRCALPHA)
+        pygame.draw.rect(shadow_surf, (0, 0, 0, 80), shadow_surf.get_rect(), border_radius=16)
+        surface.blit(shadow_surf, shadow.topleft)
+        surface.blit(self._truck_surf, foot.topleft)
+
+    def _draw_street_life(self, surface) -> None:
+        for feet_y, x, y, sprite, flip_x in self.street_life.positions():
+            self._draw_passerby(surface, int(x), int(y), sprite, flip_x)
+
+    def _draw_passerby(
+        self, surface, sx: int, sy: int, sprite: str, flip_x: bool,
+    ) -> None:
+        self._blit_shadow(surface, sx, sy + 20, 34)
+        img = self.game.assets.image(sprite)
+        if flip_x:
+            img = pygame.transform.flip(img, True, False)
+        surface.blit(img, img.get_rect(midbottom=(sx, sy + 22)))
 
     def _draw_map_hint(self, surface) -> None:
         """Top-right reminder that the live street map is a key press away."""
@@ -495,33 +614,59 @@ class ServiceScene(GameScene):
         ui.panel(surface, r, (18, 16, 22), border=ui.DIM)
         ui.text(surface, a, "[M] Street map", r.center, size=14, color=ui.ACCENT, center=True)
 
-    def _draw_shopping_list(self, surface) -> None:
-        """Top banner telling the player which station holds each ingredient the
-        current order still needs (or that it's ready to cook)."""
-        carry = self.chef.get(Carry)
-        if not carry.order:
-            return
-        a = self.game.assets
-        r = self.makeable[carry.order]
-        if sl.is_fully_gathered(r, carry.gathered):
-            ui.text(surface, a, f"{r['name']} — ready! Go to a grill",
-                    (config.SCREEN_W // 2, 44), size=16, color=ui.GOOD, center=True)
-        else:
-            ui.text(surface, a, self._shopping_list_str(carry),
-                    (config.SCREEN_W // 2, 44), size=16, color=ui.ACCENT, center=True)
+    def _blit_shadow(self, surface, cx: int, feet_y: int, w: int) -> None:
+        """Soft ground ellipse so a standing sprite reads as grounded, not floating."""
+        sh = pygame.Surface((w, max(4, w // 3)), pygame.SRCALPHA)
+        pygame.draw.ellipse(sh, (0, 0, 0, 80), sh.get_rect())
+        surface.blit(sh, (cx - w // 2, feet_y - sh.get_height() // 2))
 
-    def _draw_counters(self, surface) -> None:
-        """The stainless work surfaces the stations are built into. Drawn over the
-        floor and under the station sprites so equipment reads as seated on them."""
-        for r in self.counters:
-            pygame.draw.rect(surface, (108, 112, 120), r)          # counter body
-            pygame.draw.rect(surface, (150, 156, 164), r.inflate(-10, -10))  # brushed top
-            pygame.draw.rect(surface, (78, 82, 90), r, width=3)    # metal edge
+    def _active_grills(self) -> list[Entity]:
+        return [st_ent for st_ent in self.stations
+                if st_ent.get(Station).kind == "grill"
+                and st_ent.get(Station).recipe_id and st_ent.get(Station).prep_left > 0]
+
+    def _glow_surface(self) -> pygame.Surface:
+        """Cheap radial warm-light falloff, built once: a few overlapping
+        translucent circles read as a soft pool of light when additively
+        blended over the counter."""
+        if not hasattr(self, "_glow_cache"):
+            size = 96
+            surf = pygame.Surface((size, size), pygame.SRCALPHA)
+            for radius, alpha in ((46, 18), (32, 26), (18, 34)):
+                pygame.draw.circle(surf, (255, 150, 60, alpha), (size // 2, size // 2), radius)
+            self._glow_cache = surf
+        return self._glow_cache
+
+    def _draw_grill_glow(self, surface) -> None:
+        """Warm light pooling under a grill while something's actively
+        cooking on it — drawn before sprites so it sits under the equipment."""
+        glow = self._glow_surface()
+        for st_ent in self._active_grills():
+            cx, cy = _center(st_ent)
+            surface.blit(glow, glow.get_rect(center=(int(cx), int(cy) + 6)),
+                         special_flags=pygame.BLEND_RGBA_ADD)
+
+    def _draw_grill_steam(self, surface) -> None:
+        """A few rising, fading puffs above any actively cooking grill — a
+        deterministic function of elapsed time, so no particle state needs
+        to be stored anywhere."""
+        for st_ent in self._active_grills():
+            cx, cy = _center(st_ent)
+            for i in range(3):
+                phase = (self.elapsed * 0.6 + i / 3) % 1.0
+                px = cx + math.sin(self.elapsed * 2.0 + i * 2.1) * 6
+                py = cy - 26 - phase * 34
+                r = 5 + int(phase * 6)
+                alpha = int(90 * (1 - phase))
+                puff = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+                pygame.draw.ellipse(puff, (235, 232, 225, alpha), puff.get_rect())
+                surface.blit(puff, puff.get_rect(center=(int(px), int(py))))
 
     def _draw_sprites(self, surface) -> None:
         a = self.game.assets
         for c in self._customers():
             t = c.get(Transform)
+            self._blit_shadow(surface, int(t.x), int(t.y) + 20, 34)
             img = a.image(c.get(Sprite).image_path)
             surface.blit(img, img.get_rect(midbottom=(int(t.x), int(t.y) + 22)))
         for st in self.stations:
@@ -529,13 +674,12 @@ class ServiceScene(GameScene):
             img = a.image(st.get(Sprite).image_path)
             surface.blit(img, img.get_rect(center=(int(cx), int(cy))))
         cx, cy = _center(self.chef)
+        self._blit_shadow(surface, int(cx), int(cy) + 20, 40)
         img = a.image(self.chef.get(Sprite).image_path)
         surface.blit(img, img.get_rect(midbottom=(int(cx), int(cy) + 22)))
 
     def _draw_station_state(self, surface) -> None:
         a = self.game.assets
-        labels = {"grill": "GRILL", "register": "WINDOW", "fridge": "FRIDGE",
-                  "pantry": "PANTRY", "produce": "PRODUCE"}
         for st_ent in self.stations:
             st = st_ent.get(Station)
             cx, cy = _center(st_ent)
@@ -550,7 +694,8 @@ class ServiceScene(GameScene):
                 else:
                     dish = a.image(content.asset_path(r["sprite"]))
                     surface.blit(dish, dish.get_rect(center=(cx, fy + 4)))
-            ui.text(surface, a, labels[st.kind], (cx, cy + 30), size=13, color=ui.DIM, center=True)
+                    if st.batch_qty > 1:
+                        self._label_chip(surface, f"x{st.batch_qty}", (int(cx) + 26, fy - 8))
         near = self._nearest_station()
         if near:
             nx, ny = _center(near)
@@ -560,21 +705,43 @@ class ServiceScene(GameScene):
             cx, cy = _center(self.chef)
             ui.text(surface, a, "[E]", (cx, cy - 66), size=18, color=ui.ACCENT, center=True)
 
+    def _label_chip(self, surface, label: str, center: tuple[int, int]) -> None:
+        """A tiny dark pill behind a station name so it stays legible over the
+        stainless counters and floor checker."""
+        a = self.game.assets
+        img = a.font(13).render(label, True, ui.WHITE)
+        rect = img.get_rect(center=center)
+        chip = rect.inflate(12, 6)
+        pill = pygame.Surface(chip.size, pygame.SRCALPHA)
+        pygame.draw.rect(pill, (18, 14, 20, 205), pill.get_rect(), border_radius=7)
+        surface.blit(pill, chip.topleft)
+        surface.blit(img, rect)
+
     def _draw_customer_tickets(self, surface) -> None:
+        """A face-down "?" speech bubble for anyone still waiting to have their
+        order taken; the real dish appears once it's been taken at the register."""
         a = self.game.assets
         for c in self._customers():
             cust = c.get(Customer)
-            if cust.state != "waiting":
+            if cust.state not in ("waiting", "ordered"):
                 continue
             t = c.get(Transform)
-            r = self.makeable[cust.order_recipe]
             tx, ty = int(t.x), int(t.y) - 78
-            ui.panel(surface, (tx - 26, ty - 4, 52, 42), ui.PANEL, border=ui.DIM)
-            dish = a.image(content.asset_path(r["sprite"]))
-            surface.blit(dish, dish.get_rect(center=(tx, ty + 6)))
+            bubble = pygame.Rect(tx - 28, ty - 6, 56, 46)
             frac = cust.patience_left / cust.patience_max
             col = ui.GOOD if frac > 0.5 else ui.WARN if frac > 0.25 else ui.BAD
-            ui.bar(surface, (tx - 22, ty + 26, 44, 5), frac, col)
+            # speech-bubble tail pointing down at the customer
+            pygame.draw.polygon(surface, ui.PANEL,
+                                [(tx - 7, bubble.bottom - 2), (tx + 7, bubble.bottom - 2),
+                                 (tx, bubble.bottom + 9)])
+            ui.panel(surface, bubble, ui.PANEL, border=col)
+            if cust.state == "ordered":
+                r = self.makeable[cust.order_recipe]
+                dish = a.image(content.asset_path(r["sprite"]))
+                surface.blit(dish, dish.get_rect(center=(tx, ty + 8)))
+            else:
+                ui.text(surface, a, "?", (tx, ty + 8), size=22, color=ui.ACCENT, center=True)
+            ui.bar(surface, (tx - 22, ty + 28, 44, 5), frac, col)
 
     def _draw_haggle(self, surface) -> None:
         a = self.game.assets
@@ -608,30 +775,138 @@ class ServiceScene(GameScene):
     def _draw_hud(self, surface) -> None:
         a = self.game.assets
         pygame.draw.rect(surface, (18, 14, 18), (0, 540, config.SCREEN_W, 60))
-        clock_day, clock_min = traffic.shift_clock(
-            self.run.day, self.run.work_start_min,
-            self.run.work_duration_min, self.elapsed,
-        )
+        pygame.draw.line(surface, C_TRUCK_TRIM, (0, 540), (config.SCREEN_W, 540), 2)
+        pygame.draw.line(surface, (48, 40, 46), (0, 542), (config.SCREEN_W, 542), 1)
+        # column separators keep the three stat groups visually distinct
+        for sx in (286, 540):
+            pygame.draw.line(surface, (44, 38, 44), (sx, 550), (sx, 592), 1)
+        left = max(0, int(self.shift_len - self.elapsed))
         ui.text(surface, a, f"DAY {self.run.day}  {self.location['name']}"
-                + ("  [RIVAL]" if self.location.get("rival_contested") else ""),
+                + ("  [RIVAL]" if self.location.get("rival_contested") else "")
+                + f"  demand {self.location.get('demand_multiplier', 1.0):.2f}x",
                 (16, 550), size=18)
-        ui.text(surface, a, f"{traffic.weekday_label(clock_day)} "
-                f"{traffic.format_clock(clock_min)}", (16, 574), size=16, color=ui.DIM)
-        ui.text(surface, a, f"${self.run.cash:.2f}", (300, 550), size=22, color=ui.ACCENT)
+        time_col = ui.BAD if left <= 30 else ui.DIM
+        ui.text(surface, a, f"Time {left // 60}:{left % 60:02d}", (16, 574), size=16, color=time_col)
+        coin = self._coin_icon()
+        surface.blit(coin, coin.get_rect(midleft=(302, 562)))
+        ui.text(surface, a, f"${self.run.cash:.2f}", (326, 550), size=22, color=ui.ACCENT)
         ui.text(surface, a, f"goal ${self.level['goal_revenue']:.0f}  day ${self.run.today['revenue']:.2f}",
-                (300, 578), size=15, color=ui.DIM)
+                (302, 578), size=15, color=ui.DIM)
         ui.text(surface, a, f"Served {self.run.today['served']}  Lost {self.run.today['lost']}",
                 (560, 550), size=16, color=ui.GOOD)
         carry = self.chef.get(Carry)
-        if carry.item:
-            hold, hcol = self.makeable[carry.item]["name"], ui.WHITE
+        if carry.items:
+            name = self.makeable[carry.items[0]]["name"]
+            hold = f"{len(carry.items)}x {name}" if len(carry.items) > 1 else name
+            hcol = ui.WHITE
         elif carry.order:
-            hold, hcol = f"gathering {self.makeable[carry.order]['name']}", ui.WARN
+            qty = f"{carry.order_qty}x " if carry.order_qty > 1 else ""
+            hold, hcol = f"gathering {qty}{self.makeable[carry.order]['name']}", ui.WARN
         else:
             hold, hcol = "-", ui.DIM
         ui.text(surface, a, "Holding: " + hold, (560, 576), size=15, color=hcol)
         if self.toast_t > 0:
-            ui.text(surface, a, self.toast, (config.SCREEN_W // 2, 522), size=18,
-                    color=ui.ACCENT, center=True)
-        ui.text(surface, a, "WASD/arrows move    E use station", (config.SCREEN_W // 2, 12),
-                size=14, color=ui.DIM, center=True)
+            fade = max(0.0, min(1.0, self.toast_t / 0.6))
+            tw = a.font(18).render(self.toast, True, ui.ACCENT)
+            tr = tw.get_rect(center=(config.SCREEN_W // 2, 522))
+            pill = pygame.Surface(tr.inflate(24, 12).size, pygame.SRCALPHA)
+            pygame.draw.rect(pill, (18, 14, 20, int(210 * fade)), pill.get_rect(), border_radius=9)
+            surface.blit(pill, tr.inflate(24, 12).topleft)
+            tw.set_alpha(int(255 * fade))
+            surface.blit(tw, tr)
+        self._control_pill(surface, "WASD / arrows  move       E  order / cook / serve",
+                           (config.SCREEN_W // 2, 16))
+
+    def _coin_icon(self) -> pygame.Surface:
+        if not hasattr(self, "_coin_cache"):
+            src = self.game.assets.image(content.asset_path("assets/images/ui/coin.png"))
+            self._coin_cache = pygame.transform.smoothscale(src, (18, 18))
+        return self._coin_cache
+
+    def _inhand_entries(self) -> list[tuple[pygame.Surface, int]]:
+        """[(icon, qty)] for the persistent on-hand dock (ui.stock_dock) —
+        only what the chef is physically carrying right now: plated dishes
+        ready to serve, plus raw ingredients already gathered for the order
+        in progress. Never the truck's overall stock (that's SupplyScene's
+        dock's job) — a delivery still en route or ingredients still sitting
+        in the fridge aren't "in hand"."""
+        a = self.game.assets
+        carry = self.chef.get(Carry)
+        entries: list[tuple[pygame.Surface, int]] = []
+        for recipe_id, qty in Counter(carry.items).items():
+            if recipe_id not in self._dish_icons:
+                src = a.image(content.asset_path(self.makeable[recipe_id]["sprite"]))
+                self._dish_icons[recipe_id] = pygame.transform.smoothscale(
+                    src, (ui.ICON_SIZE, ui.ICON_SIZE))
+            entries.append((self._dish_icons[recipe_id], qty))
+        if carry.order:
+            ing_data = content.ingredients()
+            for ing in sorted(carry.gathered):
+                if ing not in self._inv_icons:
+                    src = a.image(content.asset_path(ing_data[ing]["sprite"]))
+                    self._inv_icons[ing] = pygame.transform.smoothscale(
+                        src, (ui.ICON_SIZE, ui.ICON_SIZE))
+                entries.append((self._inv_icons[ing], carry.order_qty))
+        return entries
+
+    def _silhouette_icon(self, key: str, sprite_rel_path: str) -> pygame.Surface:
+        """Cached 'ghost' icon (solid silhouette, no text) used for gather
+        hints — built once per sprite from the same art as the real icon."""
+        if key not in self._hint_icons:
+            src = self.game.assets.image(content.asset_path(sprite_rel_path))
+            scaled = pygame.transform.smoothscale(src, (HINT_ICON_SIZE, HINT_ICON_SIZE))
+            self._hint_icons[key] = ui.silhouette(scaled)
+        return self._hint_icons[key]
+
+    def _draw_gather_hints(self, surface) -> None:
+        """Floating silhouette icons — no text anywhere — pointing the chef
+        toward whatever they need next: the station(s) holding a missing
+        ingredient while gathering, any grill once the order's fully
+        gathered, or the register once a dish is plated and ready to sell.
+        Only one of these applies at a time, mirroring the old text banner's
+        mutually exclusive states."""
+        carry = self.chef.get(Carry)
+        if carry.items:
+            icon = self._silhouette_icon(f"d:{carry.items[0]}", self.makeable[carry.items[0]]["sprite"])
+            for st_ent in self.stations:
+                if st_ent.get(Station).kind == "register":
+                    self._float_hint(surface, st_ent, icon)
+            return
+        if not carry.order:
+            return
+        r = self.makeable[carry.order]
+        if sl.is_fully_gathered(r, carry.gathered):
+            icon = self._silhouette_icon(f"d:{carry.order}", r["sprite"])
+            for st_ent in self.stations:
+                if st_ent.get(Station).kind == "grill":
+                    self._float_hint(surface, st_ent, icon)
+            return
+        missing = [ing for ing in r["ingredients"] if ing not in carry.gathered]
+        ing_data = content.ingredients()
+        icon_by_kind: dict[str, pygame.Surface] = {}
+        for ing in missing:
+            kind = self._station_of(ing)
+            icon_by_kind.setdefault(kind, self._silhouette_icon(f"i:{ing}", ing_data[ing]["sprite"]))
+        for st_ent in self.stations:
+            icon = icon_by_kind.get(st_ent.get(Station).kind)
+            if icon:
+                self._float_hint(surface, st_ent, icon)
+
+    def _float_hint(self, surface, st_ent: Entity, icon: pygame.Surface) -> None:
+        """Blit a hint icon gently bobbing just above a station's sprite,
+        staying inside the counter it's seated on (clear of the pot rack
+        hanging in the wall band above)."""
+        cx, cy = _center(st_ent)
+        bob = math.sin(self.elapsed * 3.2 + cx * 0.05) * 3
+        surface.blit(icon, icon.get_rect(center=(int(cx), int(cy - 28 + bob))))
+
+    def _control_pill(self, surface, label: str, center: tuple[int, int]) -> None:
+        a = self.game.assets
+        img = a.font(14).render(label, True, ui.DIM)
+        rect = img.get_rect(center=center)
+        chip = rect.inflate(24, 10)
+        pill = pygame.Surface(chip.size, pygame.SRCALPHA)
+        pygame.draw.rect(pill, (18, 16, 22, 170), pill.get_rect(), border_radius=9)
+        pygame.draw.rect(pill, (*ui.DIM, 90), pill.get_rect(), width=1, border_radius=9)
+        surface.blit(pill, chip.topleft)
+        surface.blit(img, rect)

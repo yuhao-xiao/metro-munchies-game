@@ -125,6 +125,7 @@ class SupplyScene(GameScene):
         self.entities: list[Entity] = []
         self.wall_rects: list[pygame.Rect] = []
         self._scaled: dict[tuple[str, int, int], pygame.Surface] = {}
+        self._inv_icons: dict[str, pygame.Surface] = {}
         self.tilemap = self._build_tilemap()
         self.camera = tm.Camera(config.SCREEN_W, config.SCREEN_H, WORLD_W, WORLD_H)
         self._build_city()
@@ -218,6 +219,26 @@ class SupplyScene(GameScene):
         if key not in self._scaled:
             self._scaled[key] = pygame.transform.scale(self.game.assets.image(path), (w, h))
         return self._scaled[key]
+
+    def _inventory_entries(self) -> list[tuple[pygame.Surface, int]]:
+        """[(icon, qty)] for the persistent stock dock (ui.stock_dock). While
+        shopping, "stock" means overall stock — on-hand plus anything already
+        ordered and en route — so an ingredient with nothing on the truck yet
+        but a delivery inbound still shows up."""
+        a = self.game.assets
+        ing_data = content.ingredients()
+        ids = set(self.run.inventory) | {d.ingredient for d in self.run.pending_deliveries}
+        entries = []
+        for iid in sorted(ids):
+            qty = self.run.qty_incl_pending(iid)
+            if qty <= 0:
+                continue
+            if iid not in self._inv_icons:
+                src = a.image(content.asset_path(ing_data[iid]["sprite"]))
+                self._inv_icons[iid] = pygame.transform.smoothscale(
+                    src, (ui.ICON_SIZE, ui.ICON_SIZE))
+            entries.append((self._inv_icons[iid], qty))
+        return entries
 
     # ---- proximity ----
     def _nearest_stall(self):
@@ -522,6 +543,7 @@ class SupplyScene(GameScene):
         self._draw_world_objects(surface)
         self._draw_prompt(surface)
         self._draw_hud(surface)
+        ui.stock_dock(surface, self.game.assets, ui.STOCK_DOCK, self._inventory_entries())
         if self.deal is not None:
             self._draw_deal(surface)
 
@@ -538,16 +560,19 @@ class SupplyScene(GameScene):
             ui.text(surface, a, text, (sx, sy), size=16, color=ui.DIM, center=True)
 
     def _draw_world_objects(self, surface) -> None:
-        """Paint stalls, the truck and the chef back-to-front by their feet so
-        the chef is occluded when walking behind a tall building."""
-        drawables: list[tuple[float, callable]] = []
+        """Paint building facades back-to-front, then the truck and chef on top."""
+        stalls: list[tuple[float, callable]] = []
         for s in self.stalls:
             t, c = s.get(Transform), s.get(Collider)
-            drawables.append((t.y + c.h, lambda surf, s=s: self._draw_stall(surf, s)))
-        drawables.append((TRUCK_BASE_Y, self._draw_truck))
+            stalls.append((t.y + c.h, lambda surf, s=s: self._draw_stall(surf, s)))
+        for _, draw in sorted(stalls, key=lambda d: d[0]):
+            draw(surface)
+
         pt, pc = self.player.get(Transform), self.player.get(Collider)
-        drawables.append((pt.y + pc.h, self._draw_player))
-        for _, draw in sorted(drawables, key=lambda d: d[0]):
+        for _, draw in sorted(
+            ((TRUCK_BASE_Y, self._draw_truck), (pt.y + pc.h, self._draw_player)),
+            key=lambda d: d[0],
+        ):
             draw(surface)
 
     def _draw_stall(self, surface, s) -> None:

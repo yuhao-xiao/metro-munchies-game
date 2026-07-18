@@ -54,16 +54,32 @@ def deduct_ingredients(recipe: dict, inventory: dict) -> bool:
 
 
 # ---- kitchen gather-then-cook helpers (drive ServiceScene, tested headless) ----
-def choose_order(
-    waiting_recipe_ids: list, in_progress: list, inventory: dict, recipes: dict
-) -> str | None:
-    """The first waiting order that isn't already being made and is fully in stock,
-    or None. Extracted from the old inline order-selection loop."""
-    for rid in waiting_recipe_ids:
-        if rid in in_progress:
+def max_batch_assemble(recipe: dict, inventory: dict, cap: int) -> int:
+    """How many portions of `recipe` the inventory can currently assemble,
+    capped at `cap`. 0 if even one portion can't be covered."""
+    n = cap
+    for ing, need in recipe["ingredients"].items():
+        n = min(n, inv_qty(inventory, ing) // need)
+    return max(0, n)
+
+
+def choose_batch(
+    ordered_recipe_ids: list, in_progress: list, inventory: dict, recipes: dict, max_batch: int
+) -> tuple | None:
+    """Pick a recipe to gather for, batching every open order for that same
+    recipe (every taken-but-unfulfilled order counted in `ordered_recipe_ids`)
+    into one cook — up to `max_batch` and however many the inventory can
+    actually cover. Skips a recipe already being gathered/cooked elsewhere.
+    Returns (recipe_id, batch_qty), or None if nothing is fillable."""
+    seen = set()
+    for rid in ordered_recipe_ids:
+        if rid in in_progress or rid in seen:
             continue
-        if can_assemble(recipes[rid], inventory):
-            return rid
+        seen.add(rid)
+        wanted = min(ordered_recipe_ids.count(rid), max_batch)
+        qty = max_batch_assemble(recipes[rid], inventory, wanted)
+        if qty > 0:
+            return rid, qty
     return None
 
 
