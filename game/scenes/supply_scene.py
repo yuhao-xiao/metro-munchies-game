@@ -38,6 +38,7 @@ import ui
 from engine import config
 from engine.components import (
     Collider,
+    Facing,
     Sprite,
     Stall,
     TopDownControlled,
@@ -48,6 +49,7 @@ from engine.entity import Entity
 from engine.systems import (
     collision_x_system,
     collision_y_system,
+    facing_system,
     movement_x_system,
     movement_y_system,
     topdown_input_system,
@@ -72,15 +74,51 @@ DEAL_BOX = pygame.Rect(120, 60, 560, 500)  # negotiation overlay panel (screen s
 # ---- district placement (world pixels) ----
 CORP_SIZE = 192          # corporate buildings: the "large corps"
 LOCAL_SIZE = 128         # neighbourhood shops: the "local stores"
-CORP_BASE_Y = 430        # y of the corporate buildings' feet
-LOCAL_BASE_Y = 838       # y of the local shops' feet
-CORP_SPACING = 340
-LOCAL_SPACING = 232
+CORP_BASE_Y = 435        # storefronts sit just behind the north avenue curb
+LOCAL_BASE_Y = 768       # storefronts sit just behind the south avenue curb
 TRUCK_W, TRUCK_H = 240, 160
-TRUCK_BASE_Y = 1040      # your parked truck sits at the bottom of the block
+TRUCK_BASE_Y = 1070      # wheels sit on the lower service road
 
 AVENUE_ROWS = (7, 8, 9)          # horizontal road band between the two districts
+TRUCK_ROAD_ROWS = (16,)           # lower service road / food-truck loading lane
 STREET_COLS = (5, 12, 18)        # vertical connector streets
+
+# The supplied City Pack is an 8px sprite sheet.  These are deliberately kept
+# as source rectangles instead of exporting a second set of one-off images: the
+# supply run can borrow its whole streetscape from the pack while remaining
+# easy to tune in one place.  The transparent padding around several sprites is
+# useful -- it gives the tiny pixel art breathing room once it is enlarged.
+CITY_PACK = "assets/CP_V1.0.4.png"
+CORP_FACADES = ((32, 32, 48, 96), (112, 32, 48, 96), (192, 32, 48, 96), (272, 32, 96, 112))
+LOCAL_FACADES = ((16, 176, 64, 48), (112, 176, 48, 48), (192, 176, 64, 48), (288, 176, 64, 48))
+STREET_PROPS = (
+    # ((432, 368, 10, 80), (2.5, 2.5)),   # street lamp
+    # ((464, 368, 10, 80), (2.5, 2.5)),   # street lamp
+    ((400, 160, 16, 16), (2.5, 2.5)),   # bin
+    # ((432, 160, 16, 16), (2.5, 2.5)),   # bin
+    ((464, 184, 16, 16), (2.5, 2.5)),   # fire hydrant
+)
+TREE_SPRITES = ((384, 512, 16, 32), (416, 512, 16, 32))
+# Six 3×3 greenery beds.  Their upper-left tile positions leave the storefront
+# façades, avenue, and lower truck lane completely clear.
+GREENERY_BEDS = ((0, 1), (0, 20), (12, 1), (12, 6), (12, 15), (12, 20))
+PLANTED_CELLS = {
+    (top + row, left + col)
+    for top, left in GREENERY_BEDS
+    for row in range(3)
+    for col in range(3)
+}
+# (x in tiles, tree base y in tiles).  The visual centre of each 64×128 tree
+# lands in the middle cell of its corresponding 3×3 greenery bed.
+TREE_PLACEMENTS = (
+    (2.5, 2.0), (21.5, 2.0),
+    (2.5, 14.0), (7.5, 14.0), (16.5, 14.0), (21.5, 14.0),
+)
+# Centres of sidewalk parcels between the vertical streets.  Building placement
+# is constrained to these lots rather than calculated from free spacing, which
+# prevents a supplier from ever landing in a traffic lane.
+CORP_LOTS = (160, 544, 960, 1344)
+LOCAL_LOTS = (160, 480, 672, 960, 1344)
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -90,11 +128,15 @@ def _center(e: Entity) -> tuple[float, float]:
     return (t.x, t.y)
 
 
-def _row_xs(n: int, spacing: int) -> list[float]:
-    """Centre ``n`` items ``spacing`` apart across the world width."""
-    total = (n - 1) * spacing
-    start = WORLD_W / 2 - total / 2
-    return [start + i * spacing for i in range(n)]
+def _lot_xs(n: int, lots: tuple[int, ...]) -> list[int]:
+    """Choose evenly spaced, pre-vetted sidewalk lots for ``n`` buildings."""
+    if n > len(lots):
+        raise ValueError("not enough sidewalk lots for supply buildings")
+    if n == 0:
+        return []
+    if n == 1:
+        return [lots[len(lots) // 2 - 1]]
+    return [lots[round(i * (len(lots) - 1) / (n - 1))] for i in range(n)]
 
 
 class SupplyScene(GameScene):
@@ -111,6 +153,8 @@ class SupplyScene(GameScene):
         self.entities: list[Entity] = []
         self.wall_rects: list[pygame.Rect] = []
         self._scaled: dict[tuple[str, int, int], pygame.Surface] = {}
+        self._city_crops: dict[tuple[int, int, int, int], pygame.Surface] = {}
+        self._city_tiles: dict[str, pygame.Surface] = {}
         self.tilemap = self._build_tilemap()
         self.camera = tm.Camera(config.SCREEN_W, config.SCREEN_H, WORLD_W, WORLD_H)
         self._build_city()
@@ -118,21 +162,30 @@ class SupplyScene(GameScene):
 
     # ---- setup ----
     def _build_tilemap(self) -> tm.TileMap:
-        """A city block: sidewalk pavement crossed by a horizontal avenue and a
-        few vertical streets, framed by a grass ring, with sprinkled grass parks
-        for variety. Deterministic so the ground looks identical every run."""
+        """Build a compact city block rather than a loose field of pavement.
+
+        The tile keys intentionally describe street roles (lane, crosswalk,
+        plaza) so the map reads like a real supply district at a glance.
+        ``_tile_image`` gives those keys the City Pack's navy/steel language.
+        """
         tiles: list[list[str | None]] = []
         for r in range(ROWS):
             row: list[str | None] = []
             for c in range(COLS):
                 if r == 0 or c == 0 or r == ROWS - 1 or c == COLS - 1:
-                    row.append("grass")
-                elif r in AVENUE_ROWS or c in STREET_COLS:
-                    row.append("road")
-                elif (r * 5 + c * 3) % 11 == 0:
-                    row.append("grass")
+                    row.append("city_park")
+                elif r in AVENUE_ROWS + TRUCK_ROAD_ROWS and c in STREET_COLS:
+                    row.append("city_cross")
+                elif r in AVENUE_ROWS + TRUCK_ROAD_ROWS:
+                    row.append("city_lane_h")
+                elif c in STREET_COLS:
+                    row.append("city_lane_v")
+                elif (r, c) in PLANTED_CELLS:
+                    row.append("city_grass")
+                elif r in (2, 13):
+                    row.append("city_plaza")
                 else:
-                    row.append("sidewalk")
+                    row.append("city_sidewalk")
             tiles.append(row)
         return tm.TileMap(tiles, TILE)
 
@@ -143,9 +196,10 @@ class SupplyScene(GameScene):
             Entity()
             .add(Transform(WORLD_W / 2 - 300, TRUCK_BASE_Y - 60))
             .add(Velocity())
+            .add(Facing())
             .add(Collider(40, 40))
             .add(TopDownControlled(MARKET_SPEED))
-            .add(Sprite(content.asset_path("assets/images/characters/chef_player.png")))
+            .add(Sprite(content.asset_path("assets/images/characters/pixel people/person013.png")))
         )
         self.entities.append(self.player)
 
@@ -166,8 +220,11 @@ class SupplyScene(GameScene):
         corps = [s for s in self.unlocked if self.suppliers[s].get("kind") == "corp"]
         locals_ = [s for s in self.unlocked if self.suppliers[s].get("kind") != "corp"]
         self.stalls: list[Entity] = []
-        self._place_row(corps, CORP_SIZE, CORP_BASE_Y, CORP_SPACING)
-        self._place_row(locals_, LOCAL_SIZE, LOCAL_BASE_Y, LOCAL_SPACING)
+        self.filler_buildings: list[tuple[Entity, tuple[int, int, int, int]]] = []
+        corp_lots = self._place_row(corps, CORP_SIZE, CORP_BASE_Y, CORP_LOTS)
+        local_lots = self._place_row(locals_, LOCAL_SIZE, LOCAL_BASE_Y, LOCAL_LOTS)
+        self._add_filler_buildings(CORP_LOTS, corp_lots, CORP_BASE_Y, CORP_SIZE, CORP_FACADES)
+        self._add_filler_buildings(LOCAL_LOTS, local_lots, LOCAL_BASE_Y, LOCAL_SIZE, LOCAL_FACADES)
 
         # the parked truck at the bottom is a non-solid trigger: walk up + E to
         # leave for the kitchen. Only its base blocks nothing; it's a doorway.
@@ -178,11 +235,13 @@ class SupplyScene(GameScene):
         )
         self.entities.append(self.exit)
 
-    def _place_row(self, sids: list[str], size: int, base_y: float, spacing: int) -> None:
+    def _place_row(self, sids: list[str], size: int, base_y: float,
+                   lots: tuple[int, ...]) -> list[int]:
         """One centred row of building storefronts; the collider is only the
         building's ground base (a wide, short box), so the tall art overlaps."""
         base_h = int(size * 0.5)
-        for cx, sid in zip(_row_xs(len(sids), spacing), sids):
+        used_lots = _lot_xs(len(sids), lots)
+        for cx, sid in zip(used_lots, sids):
             stall = (
                 Entity()
                 .add(Transform(cx - size / 2, base_y - base_h))
@@ -192,6 +251,21 @@ class SupplyScene(GameScene):
             )
             self.stalls.append(stall)
             self.entities.append(stall)
+        return used_lots
+
+    def _add_filler_buildings(self, lots: tuple[int, ...], used_lots: list[int], base_y: float,
+                              size: int, facades: tuple[tuple[int, int, int, int], ...]) -> None:
+        """Populate unused sidewalk lots with non-interactive City Pack façades."""
+        base_h = int(size * 0.5)
+        for i, cx in enumerate(lots):
+            if cx not in used_lots:
+                building = (
+                    Entity()
+                    .add(Transform(cx - size / 2, base_y - base_h))
+                    .add(Collider(size, base_h))
+                )
+                self.entities.append(building)
+                self.filler_buildings.append((building, facades[i % len(facades)]))
 
     # ---- camera ----
     def _w2s(self, x: float, y: float) -> tuple[int, int]:
@@ -382,6 +456,7 @@ class SupplyScene(GameScene):
         if self.deal is None:
             if self.cur_input is not None:
                 topdown_input_system(self.entities, self.cur_input)
+            facing_system(self.entities)
             movement_x_system(self.entities, dt)
             collision_x_system(self.entities)
             movement_y_system(self.entities, dt)
@@ -406,21 +481,85 @@ class SupplyScene(GameScene):
             self._draw_deal(surface)
 
     def _tile_image(self, key: str):
-        return self.game.assets.image(content.asset_path(f"assets/images/tiles/{key}.png"))
+        if key not in self._city_tiles:
+            self._city_tiles[key] = self._make_city_tile(key)
+        return self._city_tiles[key]
+
+    def _make_city_tile(self, key: str) -> pygame.Surface:
+        """A 64px ground tile in the supplied pack's cool urban palette.
+
+        Buildings, lamps, signs, bins, and storefronts below are literal City
+        Pack crops.  Ground is drawn here so it can tile cleanly at the game's
+        larger movement grid without resampling the pack's tiny road fragments.
+        """
+        tile = pygame.Surface((TILE, TILE))
+        asphalt, asphalt_hi, curb = (51, 60, 87), (73, 88, 119), (174, 194, 207)
+        paving, paving_hi, grass = (118, 142, 154), (151, 178, 188), (67, 126, 101)
+        if key in ("city_park", "city_grass"):
+            tile.fill(grass)
+            # Grass tufts use the same two green tones as the pack's trees.
+            for x, y in ((8, 12), (42, 7), (24, 42), (54, 50), (13, 55), (36, 29)):
+                pygame.draw.line(tile, (83, 153, 111), (x, y + 5), (x + 2, y), 2)
+                pygame.draw.line(tile, (116, 185, 104), (x + 3, y + 5), (x + 5, y + 1), 1)
+            if key == "city_grass":
+                pygame.draw.rect(tile, (151, 178, 188), (0, 0, TILE, TILE), 2)
+            return tile
+        if key in ("city_sidewalk", "city_plaza"):
+            tile.fill(paving if key == "city_sidewalk" else (135, 155, 164))
+            pygame.draw.line(tile, paving_hi, (0, 3), (64, 3), 2)
+            for y in range(14, 64, 18):
+                pygame.draw.line(tile, (102, 123, 138), (0, y), (64, y), 1)
+            for x in range(12, 64, 24):
+                pygame.draw.line(tile, (102, 123, 138), (x, 14), (x, 31), 1)
+                pygame.draw.line(tile, (102, 123, 138), (x + 12, 32), (x + 12, 49), 1)
+            return tile
+
+        tile.fill(asphalt)
+        pygame.draw.line(tile, asphalt_hi, (0, 2), (64, 2), 2)
+        pygame.draw.line(tile, (37, 43, 64), (0, 61), (64, 61), 3)
+        if key == "city_lane_h":
+            pygame.draw.line(tile, curb, (0, 5), (64, 5), 3)
+            pygame.draw.line(tile, curb, (0, 59), (64, 59), 3)
+            pygame.draw.rect(tile, (240, 224, 170), (17, 30, 30, 4))
+        elif key == "city_lane_v":
+            pygame.draw.line(tile, curb, (5, 0), (5, 64), 3)
+            pygame.draw.line(tile, curb, (59, 0), (59, 64), 3)
+            pygame.draw.rect(tile, (240, 224, 170), (30, 17, 4, 30))
+        else:  # intersection
+            for offset in range(8, 64, 12):
+                pygame.draw.rect(tile, (224, 232, 225), (offset, 8, 6, 48))
+            for offset in range(8, 64, 12):
+                pygame.draw.rect(tile, (224, 232, 225), (8, offset, 48, 6))
+        return tile
+
+    def _city_crop(self, rect: tuple[int, int, int, int]) -> pygame.Surface:
+        if rect not in self._city_crops:
+            sheet = self.game.assets.image(content.asset_path(CITY_PACK))
+            self._city_crops[rect] = sheet.subsurface(pygame.Rect(rect)).copy()
+        return self._city_crops[rect]
 
     def _draw_district_labels(self, surface) -> None:
-        a = self.game.assets
-        for text, y in (
-            ("CORPORATE ROW — big chains", CORP_BASE_Y - CORP_SIZE - 26),
-            ("LOCAL MARKET — neighbourhood shops", LOCAL_BASE_Y - LOCAL_SIZE - 22),
-        ):
-            sx, sy = self._w2s(WORLD_W / 2, y)
-            ui.text(surface, a, text, (sx, sy), size=16, color=ui.DIM, center=True)
+        pass
+        # a = self.game.assets
+        # for text, y in (
+        #     ("DOWNTOWN WHOLESALE", CORP_BASE_Y - CORP_SIZE - 26),
+        #     ("NEIGHBOURHOOD MARKET", LOCAL_BASE_Y - LOCAL_SIZE - 22),
+        # ):
+        #     sx, sy = self._w2s(WORLD_W / 2, y)
+        #     ui.text(surface, a, text, (sx, sy), size=16, color=ui.DIM, center=True)
 
     def _draw_world_objects(self, surface) -> None:
         """Paint stalls, the truck and the chef back-to-front by their feet so
         the chef is occluded when walking behind a tall building."""
         drawables: list[tuple[float, callable]] = []
+        # Pack props establish the lived-in street language before storefronts
+        # and characters are depth-sorted over them.
+        self._draw_trees(surface)
+        self._draw_street_props(surface)
+        for building, rect in self.filler_buildings:
+            t, c = building.get(Transform), building.get(Collider)
+            drawables.append((t.y + c.h, lambda surf, building=building, rect=rect:
+                              self._draw_filler_building(surf, building, rect)))
         for s in self.stalls:
             t, c = s.get(Transform), s.get(Collider)
             drawables.append((t.y + c.h, lambda surf, s=s: self._draw_stall(surf, s)))
@@ -430,6 +569,14 @@ class SupplyScene(GameScene):
         for _, draw in sorted(drawables, key=lambda d: d[0]):
             draw(surface)
 
+    @staticmethod
+    def _draw_contact_shadow(surface, center: tuple[int, int], width: int, height: int,
+                             alpha: int = 68) -> None:
+        """A compact footprint shadow; each object supplies its own dimensions."""
+        shadow = pygame.Surface((width, height), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (19, 28, 39, alpha), shadow.get_rect())
+        surface.blit(shadow, shadow.get_rect(center=center))
+
     def _draw_stall(self, surface, s) -> None:
         a = self.game.assets
         sup = self.suppliers[s.get(Stall).supplier_id]
@@ -438,34 +585,97 @@ class SupplyScene(GameScene):
         cx = t.x + c.w / 2
         base_y = t.y + c.h
         bx, by = self._w2s(cx, base_y)
-        # soft ground shadow so the building reads as standing on the street
-        shadow = pygame.Surface((size, size // 4), pygame.SRCALPHA)
-        pygame.draw.ellipse(shadow, (0, 0, 0, 70), shadow.get_rect())
-        surface.blit(shadow, (bx - size // 2, by - size // 8))
-        img = self._scaled_image(content.asset_path(sup["sprite"]), size, size)
+        # Storefronts are broad but shallow at ground level, so their shadows
+        # are footprints rather than the old square-sized generic ellipse.
+        # self._draw_contact_shadow(surface, (bx + size // 12, by - 2), int(size * .72),
+        #                           max(10, size // 11), 74)
+        facades = CORP_FACADES if sup.get("kind") == "corp" else LOCAL_FACADES
+        rect = facades[self.stalls.index(s) % len(facades)]
+        source = self._city_crop(rect)
+        img = pygame.transform.scale(source, (size, size))
         surface.blit(img, img.get_rect(midbottom=(bx, by)))
         is_corp = sup.get("kind") == "corp"
         badge = "CORP" if is_corp else "LOCAL"
-        ui.text(surface, a, sup["name"], (bx, by + 8), size=15, color=ui.WHITE, center=True)
-        ui.text(surface, a, f"{badge}   lead {sup['lead_time_days']}d   min {sup['min_order']}",
-                (bx, by + 26), size=12, color=ui.ACCENT if is_corp else ui.DIM, center=True)
+        # Signboard treatment echoes the blue/red retail signs on the pack.
+        sign = pygame.Rect(bx - size // 2, by - 17, size, 19)
+        pygame.draw.rect(surface, (39, 75, 122) if is_corp else (157, 54, 69), sign)
+        pygame.draw.rect(surface, (222, 235, 234), sign, 2)
+        ui.text(surface, a, sup["name"], sign.center, size=14, color=ui.WHITE, center=True)
+        ui.text(surface, a, f"{badge}  •  lead {sup['lead_time_days']}d  •  min {sup['min_order']}",
+                (bx, by + 5), size=11, color=ui.ACCENT if is_corp else ui.DIM, center=True)
+
+    def _draw_filler_building(self, surface, building: Entity,
+                              rect: tuple[int, int, int, int]) -> None:
+        """Draw a background façade with no label, collider, or interaction."""
+        t, c = building.get(Transform), building.get(Collider)
+        bx, by = self._w2s(t.x + c.w / 2, t.y + c.h)
+        # self._draw_contact_shadow(surface, (bx + size // 12, by - 2), int(size * .72),
+        #                           max(10, size // 11), 54)
+        size = int(c.w)
+        img = pygame.transform.scale(self._city_crop(rect), (size, size))
+        surface.blit(img, img.get_rect(midbottom=(bx, by)))
+
+    def _draw_street_props(self, surface) -> None:
+        """Scatter City Pack lamps, bins, and loading crates by roads."""
+        placements = ((4, 6), (11, 6), (17, 6), (22, 10), (6, 10))
+        for i, (col, row) in enumerate(placements):
+            rect, scale = STREET_PROPS[i % len(STREET_PROPS)]
+            src = self._city_crop(rect)
+            size = (int(src.get_width() * scale[0]), int(src.get_height() * scale[1]))
+            img = pygame.transform.scale(src, size)
+            sx, sy = self._w2s(col * TILE + TILE // 2, row * TILE + TILE // 2)
+            # Tall posts barely touch the ground; bins and hydrants get a
+            # slightly wider base.  Both follow the same light direction.
+            footprint = 14 if src.get_height() > 32 else max(16, size[0] // 2)
+            self._draw_contact_shadow(surface, (sx + 5, sy + 22), footprint, 5, 55)
+            surface.blit(img, img.get_rect(midbottom=(sx, sy + 24)))
+        # Orange construction barriers from the sheet visually reserve the
+        # wholesale loading bay without adding an obstacle to player movement.
+        # barrier = self._city_crop((400, 132, 16, 12))
+        for col in (8, 9, 15, 16):
+            sx, sy = self._w2s(col * TILE + 32, 6 * TILE + 40)
+            self._draw_contact_shadow(surface, (sx + 5, sy + 14), 34, 7, 50)
+            # surface.blit(pygame.transform.scale(barrier, (40, 30)), (sx - 20, sy - 15))
+
+    def _draw_trees(self, surface) -> None:
+        """Plant City Pack trees only at the centre of 3×3 greenery beds."""
+        for i, (col, row) in enumerate(TREE_PLACEMENTS):
+            if not self._tree_has_green_bed(col, row):
+                continue
+            src = self._city_crop(TREE_SPRITES[i % len(TREE_SPRITES)])
+            tree = pygame.transform.scale(src, (64, 128))
+            sx, sy = self._w2s(col * TILE, row * TILE)
+            self._draw_contact_shadow(surface, (sx + 10, sy + 3), 42, 11, 76)
+            surface.blit(tree, tree.get_rect(midbottom=(sx, sy)))
+
+    def _tree_has_green_bed(self, col: float, row: float) -> bool:
+        """Return whether the tree's visual centre is inside a full 3×3 green bed."""
+        centre_col = int(col)
+        centre_row = int(row - 1)  # tree centre is 64px above its base
+        if not (1 <= centre_col < COLS - 1 and 1 <= centre_row < ROWS - 1):
+            return False
+        return all(
+            self.tilemap.tiles[r][c] in ("city_grass", "city_park")
+            for r in range(centre_row - 1, centre_row + 2)
+            for c in range(centre_col - 1, centre_col + 2)
+        )
 
     def _draw_truck(self, surface) -> None:
         a = self.game.assets
         sprite = content.trucks()[self.run.truck_id]["sprite"]
         bx, by = self._w2s(WORLD_W / 2, TRUCK_BASE_Y)
-        shadow = pygame.Surface((TRUCK_W, 32), pygame.SRCALPHA)
-        pygame.draw.ellipse(shadow, (0, 0, 0, 80), shadow.get_rect())
-        surface.blit(shadow, (bx - TRUCK_W // 2, by - 16))
+        self._draw_contact_shadow(surface, (bx + 16, by - 4), 190, 24, 82)
         img = self._scaled_image(content.asset_path(sprite), TRUCK_W, TRUCK_H)
         surface.blit(img, img.get_rect(midbottom=(bx, by)))
-        ui.text(surface, a, "YOUR TRUCK — [E] to open shift", (bx, by + 6), size=14,
+        ui.text(surface, a, "YOUR TRUCK — [E] to open shift", (bx, by - TRUCK_H - 16), size=14,
                 color=ui.GOOD, center=True)
 
     def _draw_player(self, surface) -> None:
         cx, cy = _center(self.player)
         sx, sy = self._w2s(cx, cy)
-        img = self.game.assets.image(self.player.get(Sprite).image_path)
+        img = self._scaled_image(self.player.get(Sprite).image_path, 36, 48)
+        if self.player.get(Facing).left:
+            img = pygame.transform.flip(img, True, False)
         surface.blit(img, img.get_rect(midbottom=(sx, sy + 22)))
 
     def _draw_prompt(self, surface) -> None:
@@ -484,13 +694,18 @@ class SupplyScene(GameScene):
 
     def _draw_hud(self, surface) -> None:
         a = self.game.assets
-        pygame.draw.rect(surface, (18, 20, 14), (0, 540, config.SCREEN_W, 60))
-        ui.text(surface, a, f"SUPPLY RUN — Day {self.run.day}", (16, 550), size=18)
-        ui.text(surface, a, f"${self.run.cash:.2f}", (16, 574), size=16, color=ui.ACCENT)
+        # A steel/navy transit placard ties the HUD to the City Pack instead of
+        # the game's warmer kitchen UI.  It remains deliberately compact so the
+        # street, not a menu, owns the supply-run screen.
+        pygame.draw.rect(surface, (34, 43, 67), (0, 540, config.SCREEN_W, 60))
+        pygame.draw.line(surface, (174, 194, 207), (0, 540), (config.SCREEN_W, 540), 3)
+        pygame.draw.line(surface, (86, 105, 138), (0, 597), (config.SCREEN_W, 597), 3)
+        ui.text(surface, a, f"CITY SUPPLY RUN  //  DAY {self.run.day}", (16, 550), size=17)
+        ui.text(surface, a, f"CASH  ${self.run.cash:.2f}", (16, 574), size=16, color=ui.ACCENT)
         ui.text(surface, a, "WASD / arrows to walk the block     E haggle / open your truck",
-                (config.SCREEN_W // 2, 12), size=14, color=ui.DIM, center=True)
+                (config.SCREEN_W // 2, 12), size=14, color=(210, 221, 224), center=True)
         if self.toast_t > 0:
-            ui.text(surface, a, self.toast, (config.SCREEN_W // 2, 516), size=18,
+            ui.text(surface, a, self.toast, (config.SCREEN_W // 2, 38), size=18,
                     color=ui.ACCENT, center=True)
 
     # ---- deal overlay ----
@@ -501,6 +716,7 @@ class SupplyScene(GameScene):
         overlay.fill((10, 8, 12, 180))
         surface.blit(overlay, (0, 0))
         ui.panel(surface, DEAL_BOX, ui.PANEL, border=ui.ACCENT)
+        pygame.draw.rect(surface, (39, 75, 122), (DEAL_BOX.x + 2, DEAL_BOX.y + 2, DEAL_BOX.w - 4, 8))
         sup = self._dsupplier()
         if self.deal["mode"] == "pick":
             self._draw_deal_pick(surface, mp, sup)

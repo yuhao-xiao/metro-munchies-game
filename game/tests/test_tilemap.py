@@ -6,6 +6,7 @@ tests do.
 """
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame
@@ -15,7 +16,7 @@ pygame.display.set_mode((1, 1))
 
 import tilemap as tm
 from engine.assets import AssetStore
-from engine.components import Transform
+from engine.components import Collider, Transform
 from engine.input import InputState
 from engine.scene import SceneManager
 from state import RunState
@@ -116,6 +117,17 @@ def test_supply_market_world_is_larger_than_the_screen():
     from scenes import supply_scene as ss
 
     assert ss.WORLD_W > config.SCREEN_W or ss.WORLD_H > config.SCREEN_H
+
+
+def test_filler_buildings_spawn_with_solid_colliders():
+    from scenes.supply_scene import SupplyScene
+
+    scene = SupplyScene(FakeGame(), SimpleNamespace(day=1))
+
+    assert scene.filler_buildings
+    assert all(building in scene.entities for building, _ in scene.filler_buildings)
+    assert all(building.get(Collider) is not None for building, _ in scene.filler_buildings)
+    assert all(building.get(Collider).solid for building, _ in scene.filler_buildings)
 
 
 def test_camera_follows_the_chef_and_clamps_to_the_world():

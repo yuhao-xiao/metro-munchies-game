@@ -4,10 +4,12 @@ import math
 
 import pygame
 
-from engine.components import Customer, MoveTarget, Station, TopDownControlled, Transform, Velocity
+from engine.components import Customer, Facing, MoveTarget, Station, TopDownControlled, Transform, Velocity
 from engine.entity import Entity
 from engine.input import InputState
-from engine.systems import cooking_system, move_target_system, patience_system, topdown_input_system
+from engine.systems import (
+    cooking_system, facing_system, move_target_system, patience_system, topdown_input_system,
+)
 
 
 def _customer(state="waiting", patience=10.0):
@@ -41,6 +43,20 @@ def test_topdown_input_has_no_jump_or_gravity():
     assert e.get(Velocity).dy == -100
     topdown_input_system([e], InputState(keys=set()))
     assert e.get(Velocity).dy == 0  # releasing stops immediately, no residual velocity
+
+
+def test_facing_tracks_horizontal_movement_and_keeps_direction_while_vertical():
+    e = Entity().add(Velocity(dx=-100)).add(Facing())
+    facing_system([e])
+    assert e.get(Facing).left is True
+
+    e.get(Velocity).dx, e.get(Velocity).dy = 0, -100
+    facing_system([e])
+    assert e.get(Facing).left is True
+
+    e.get(Velocity).dx = 100
+    facing_system([e])
+    assert e.get(Facing).left is False
 
 
 def test_move_target_steers_toward_then_arrives_and_stops():

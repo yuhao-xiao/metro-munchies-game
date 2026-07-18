@@ -25,6 +25,7 @@ from engine.components import (
     Carry,
     Collider,
     Customer,
+    Facing,
     MoveTarget,
     Sprite,
     Station,
@@ -37,6 +38,7 @@ from engine.systems import (
     collision_x_system,
     collision_y_system,
     cooking_system,
+    facing_system,
     move_target_system,
     movement_x_system,
     movement_y_system,
@@ -110,10 +112,11 @@ class ServiceScene(GameScene):
             Entity()
             .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 80))
             .add(Velocity())
+            .add(Facing())
             .add(Collider(40, 40))
             .add(TopDownControlled(CHEF_SPEED))
             .add(Carry())
-            .add(Sprite(content.asset_path("assets/images/characters/chef_player.png")))
+            .add(Sprite(content.asset_path("assets/images/characters/pixel people/person013.png")))
         )
         self.entities.append(self.chef)
 
@@ -193,6 +196,7 @@ class ServiceScene(GameScene):
             Entity()
             .add(Transform(config.SCREEN_W + 20, QUEUE_Y))
             .add(Velocity())
+            .add(Facing())
             .add(MoveTarget(slot[0], slot[1], speed=70.0))
             .add(Customer(
                 archetype=archetype,
@@ -407,6 +411,7 @@ class ServiceScene(GameScene):
         elif self.haggle:  # freeze the chef while talking price
             self.chef.get(Velocity).dx = self.chef.get(Velocity).dy = 0.0
         move_target_system(self.entities, dt)
+        facing_system(self.entities)
         movement_x_system(self.entities, dt)
         collision_x_system(self.entities)
         movement_y_system(self.entities, dt)
@@ -508,6 +513,9 @@ class ServiceScene(GameScene):
         for c in self._customers():
             t = c.get(Transform)
             img = a.image(c.get(Sprite).image_path)
+            img = pygame.transform.scale(img, (36, 48))
+            if c.get(Facing).left:
+                img = pygame.transform.flip(img, True, False)
             surface.blit(img, img.get_rect(midbottom=(int(t.x), int(t.y) + 22)))
         for st in self.stations:
             cx, cy = _center(st)
@@ -515,6 +523,9 @@ class ServiceScene(GameScene):
             surface.blit(img, img.get_rect(center=(int(cx), int(cy))))
         cx, cy = _center(self.chef)
         img = a.image(self.chef.get(Sprite).image_path)
+        img = pygame.transform.scale(img, (36, 48))
+        if self.chef.get(Facing).left:
+            img = pygame.transform.flip(img, True, False)
         surface.blit(img, img.get_rect(midbottom=(int(cx), int(cy) + 22)))
 
     def _draw_station_state(self, surface) -> None:
