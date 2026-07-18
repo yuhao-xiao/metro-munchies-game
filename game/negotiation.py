@@ -112,3 +112,74 @@ def customer_reaction(
 
     return {"decision": "counter", "price": round(ceiling, 2)}
 
+
+# ---- LLM-voiced supplier negotiation ----------------------------------------
+# Same hidden numbers as the supplier haggle above (fair price, floor, rounds),
+# but the counter-offer is voiced by an LLM instead of picked by the midpoint
+# formula. The LLM never gets to set the real price on its own: whatever it
+# proposes goes through clamp_supplier_offer(), which re-derives the legal
+# decision from price_floor()/round_num exactly like supplier_counter() does.
+# That's what stops a persuasive player message from talking a price below
+# floor into existence.
+
+
+def clamp_supplier_offer(
+    supplier: dict,
+    base_price: float,
+    qty: int,
+    prev_ask: float,
+    proposed_price: float,
+    round_num: int,
+) -> dict:
+    """Force an LLM-proposed price into a legal decision.
+
+    `proposed_price` is whatever number the LLM's reply implied it would
+    settle at. Returns the same {"decision", "price"} shape as
+    supplier_counter(): "accept" at the clamped price, "counter" with the
+    price pulled back to a legal range, or "walk" if patience (MAX_ROUNDS) is
+    spent and the proposal never cleared the floor.
+    """
+    floor = price_floor(supplier, base_price, qty)
+
+    if proposed_price >= prev_ask - _EPS:
+        return {"decision": "accept", "price": round(prev_ask, 2)}
+
+    if round_num + 1 >= MAX_ROUNDS:
+        if proposed_price >= floor - _EPS:
+            return {"decision": "accept", "price": round(proposed_price, 2)}
+        return {"decision": "walk", "price": round(floor, 2)}
+
+    clamped = min(prev_ask, max(floor, proposed_price))
+    return {"decision": "counter", "price": round(clamped, 4)}
+
+
+def get_supplier_reaction(
+    supplier: dict,
+    base_price: float,
+    qty: int,
+    prev_ask: float,
+    round_num: int,
+    message_history: list,
+    player_message: str,
+) -> dict:
+    """Voice the supplier's next move via the LLM, then clamp it to a legal deal.
+
+    `message_history` is the prior turns of this session (see llm.supplier_reply);
+    `player_message` is what the buyer just said. The LLM only ever supplies a
+    `reply` and a `proposed_price` — this function is what turns that into an
+    authoritative decision, by running the proposal through clamp_supplier_offer()
+    exactly as if it were a haggle offer. The LLM cannot talk its way past the
+    real floor/patience math.
+
+    Returns {"decision": "accept"|"counter"|"walk", "price": ..., "reply": str}.
+    """
+    import llm
+
+    fair = fair_unit_price(supplier, base_price, qty)
+    floor = price_floor(supplier, base_price, qty)
+    voiced = llm.supplier_reply(
+        supplier, fair, floor, qty, round_num, MAX_ROUNDS, message_history, player_message
+    )
+    resolved = clamp_supplier_offer(supplier, base_price, qty, prev_ask, voiced["proposed_price"], round_num)
+    return {**resolved, "reply": voiced["reply"]}
+

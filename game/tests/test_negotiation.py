@@ -120,3 +120,58 @@ def test_customer_ceiling_rises_with_patience_and_budget():
     high = neg.customer_ceiling(6.0, budget=8, patience_frac=1.0)
     assert high > low
     assert neg.customer_ceiling(6.0, 30, 1.0) > neg.customer_ceiling(6.0, 8, 1.0)
+
+
+# ---- LLM-voiced supplier negotiation: the deterministic safety clamp ----
+
+def test_clamp_rejects_a_proposal_below_floor_mid_negotiation():
+    floor = neg.price_floor(SUP, BASE, 10)
+    ask = neg.opening_ask(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=floor - 0.5, round_num=0)
+    assert res["decision"] == "counter"
+    assert res["price"] >= floor
+
+
+def test_clamp_accepts_a_proposal_that_meets_or_beats_the_standing_ask():
+    ask = neg.opening_ask(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(SUP, BASE, 10, prev_ask=ask, proposed_price=ask + 1.0, round_num=0)
+    assert res["decision"] == "accept"
+    assert res["price"] == round(ask, 2)
+
+
+def test_clamp_walks_on_final_round_if_proposal_never_clears_floor():
+    floor = neg.price_floor(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=floor + 0.5, proposed_price=floor - 0.2, round_num=neg.MAX_ROUNDS - 1
+    )
+    assert res["decision"] == "walk"
+
+
+def test_clamp_accepts_at_clamped_price_on_final_round_when_above_floor():
+    floor = neg.price_floor(SUP, BASE, 10)
+    res = neg.clamp_supplier_offer(
+        SUP, BASE, 10, prev_ask=floor + 0.5, proposed_price=floor + 0.05, round_num=neg.MAX_ROUNDS - 1
+    )
+    assert res["decision"] == "accept"
+    assert res["price"] == round(floor + 0.05, 2)
+
+
+def test_supplier_reaction_clamps_the_llm_proposed_price(monkeypatch):
+    # get_supplier_reaction delegates dialogue to llm.supplier_reply, then must run
+    # whatever price it proposed through the same clamp as the mid-negotiation path —
+    # this stubs the network call out so the test stays fast and deterministic.
+    import llm
+
+    ask = neg.opening_ask(SUP, BASE, 10)
+    floor = neg.price_floor(SUP, BASE, 10)
+
+    monkeypatch.setattr(
+        llm, "supplier_reply",
+        lambda *a, **k: {"reply": "no can do", "proposed_price": floor - 1.0},
+    )
+    res = neg.get_supplier_reaction(
+        SUP, BASE, 10, prev_ask=ask, round_num=0, message_history=[], player_message="lowball offer"
+    )
+    assert res["decision"] == "counter"
+    assert res["price"] >= floor
+    assert res["reply"] == "no can do"

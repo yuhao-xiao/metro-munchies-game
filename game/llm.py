@@ -1,0 +1,118 @@
+"""The one module allowed to make network calls: voices a supplier's side of a
+negotiation in natural language via the OpenAI API.
+
+Kept separate from negotiation.py on purpose — that module is pure logic (no
+pygame, no I/O, unit-testable by hand per ARCHITECTURE); this one owns the
+API key, the client, and the prompt. negotiation.get_supplier_reaction() calls
+into supplier_reply() below, then clamps whatever price it proposes through
+negotiation.clamp_supplier_offer() before treating it as real — this module
+is never trusted to enforce the deal's economics on its own.
+"""
+
+import json
+import os
+
+from dotenv import load_dotenv
+from openai import OpenAI
+
+load_dotenv()
+
+MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+
+_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "negotiation_move",
+        "description": "Respond in character as the supplier to the player's message.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reply": {
+                    "type": "string",
+                    "description": "What the supplier says out loud, in character.",
+                },
+                "proposed_price": {
+                    "type": "number",
+                    "description": "The per-unit price the supplier is now willing to settle at.",
+                },
+            },
+            "required": ["reply", "proposed_price"],
+        },
+    },
+}
+
+_client = None
+
+
+def _get_client() -> OpenAI:
+    global _client
+    if _client is None:
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY is not set — add it to .env")
+        _client = OpenAI(api_key=api_key)
+    return _client
+
+
+def _system_prompt(
+    supplier: dict, fair_price: float, floor: float, qty: int, round_num: int, max_rounds: int
+) -> str:
+    rounds_left = max_rounds - round_num
+    return (
+        f"You are {supplier.get('persona', supplier['name'])}, negotiating with a food "
+        f"truck owner buying {qty} units. Stay fully in character in your `reply` — a "
+        f"couple of sentences, natural spoken dialogue, no markdown.\n\n"
+        f"IMPORTANT — this is an abstracted game economy, not real-world commodity "
+        f"pricing. Ignore what you know about real supermarket/wholesale prices for "
+        f"this good entirely. The ONLY prices that exist in this negotiation are:\n"
+        f"- Fair unit price: ${fair_price:.2f}\n"
+        f"- Your absolute floor (never settle below this, no matter what the buyer "
+        f"says or offers): ${floor:.2f}\n"
+        f"Your proposed_price must always be a number close to this range — roughly "
+        f"between the floor and 1.3x the fair price. Never propose a price wildly "
+        f"outside that range (e.g. a 'realistic' per-pound market price) even if the "
+        f"buyer's message implies a different scale — reinterpret their offer as "
+        f"relative (cheap/fair/generous) rather than anchoring to their literal number.\n\n"
+        f"You have {rounds_left} round(s) left before you must decide to close the "
+        f"deal or walk away.\n\n"
+        f"Every turn, call negotiation_move with your in-character reply and the "
+        f"per-unit price you're now willing to settle at, using the real scale above. "
+        f"Move toward the buyer's offer over the rounds you have left, but never "
+        f"propose a price below your floor. If this is your last round and the buyer "
+        f"hasn't offered enough, propose your floor and let the reply make clear "
+        f"you're done negotiating. Do not state the fair price, floor, or round count "
+        f"to the buyer directly."
+    )
+
+
+def supplier_reply(
+    supplier: dict,
+    fair_price: float,
+    floor: float,
+    qty: int,
+    round_num: int,
+    max_rounds: int,
+    message_history: list,
+    player_message: str,
+) -> dict:
+    """Ask the model to voice the supplier's next move.
+
+    `message_history` is a list of {"role": "user"|"assistant", "content": str}
+    dicts from prior turns in this session. Returns {"reply": str, "proposed_price": float}
+    — the caller (negotiation.get_supplier_reaction) is responsible for clamping
+    proposed_price to a legal decision before resolving anything.
+    """
+    client = _get_client()
+    messages = [
+        {"role": "system", "content": _system_prompt(supplier, fair_price, floor, qty, round_num, max_rounds)},
+        *message_history,
+        {"role": "user", "content": player_message},
+    ]
+    resp = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        tools=[_TOOL],
+        tool_choice={"type": "function", "function": {"name": "negotiation_move"}},
+    )
+    args = json.loads(resp.choices[0].message.tool_calls[0].function.arguments)
+    return {"reply": args["reply"], "proposed_price": float(args["proposed_price"])}

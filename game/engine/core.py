@@ -32,14 +32,18 @@ class Game:
             accumulator += frame_dt
 
             wheel = 0
+            text_input = ""
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     self.running = False
                 elif event.type == pygame.MOUSEWHEEL:
                     wheel += event.y
+                elif event.type == pygame.TEXTINPUT:
+                    text_input += event.text
 
             inp = InputState.poll()
             inp.wheel = wheel
+            inp.text_input = text_input
             self.scenes.current.handle_input(inp)
 
             while accumulator >= config.TICK_RATE:

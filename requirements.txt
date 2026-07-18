@@ -1,2 +1,4 @@
 pygame>=2.6
 pytest>=8.0
+openai>=1.50
+python-dotenv>=1.0
