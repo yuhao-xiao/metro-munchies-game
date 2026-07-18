@@ -19,7 +19,7 @@ class Game:
     def __init__(self):
         pygame.init()
         self.screen = pygame.display.set_mode((config.SCREEN_W, config.SCREEN_H))
-        pygame.display.set_caption("ramppre")
+        pygame.display.set_caption("Metro Munchies")
         self.clock = pygame.time.Clock()
         self.assets = AssetStore()
         self.audio = AudioManager(self.assets)

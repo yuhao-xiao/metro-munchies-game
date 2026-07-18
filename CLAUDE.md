@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A small Pygame-based 2D game engine (`game/engine/`) plus a game built on it:
-**Rush Hour Kitchen**, a NYC food-truck sim (`game/scenes/`, `game/main.py`).
+**Metro Munchies**, a NYC food-truck sim (`game/scenes/`, `game/main.py`).
 The engine stays generic (ECS + fixed-timestep loop + scene stack); all
 food-truck specifics live in `game/scenes/` and the helper modules
 (`state.py`, `content.py`, `service_logic.py`, `negotiation.py`, `ui.py`) with

@@ -1,4 +1,4 @@
-# Art Bible — *Rush Hour Kitchen*
+# Art Bible — *Metro Munchies*
 
 The visual design doc for the food-truck supply-chain sim. This is the source of
 truth for **how the game looks and why** — the palette, the grid, the shading

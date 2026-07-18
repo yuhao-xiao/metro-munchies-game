@@ -241,6 +241,106 @@ def customer_reaction(
     return {"decision": "counter", "price": round(ceiling, 2)}
 
 
+# ---- LLM-voiced customer negotiation ----------------------------------------
+# The mirror of the supplier haggle below, roles flipped: the player is the
+# *seller* pitching a price for a plated dish and the customer is the LLM-voiced
+# *buyer*. The LLM only ever supplies a `reply` and a `proposed_price` (what the
+# customer will pay); clamp_customer_offer() re-derives the authoritative
+# accept/counter/leave from customer_ceiling()/round_num, so no persuasive
+# message can push a customer above their ceiling.
+CUSTOMER_MAX_ROUNDS = 4  # a few chat rounds at the window before they decide
+
+
+def clamp_customer_offer(
+    list_price: float,
+    budget: float,
+    patience_frac: float,
+    seller_ask: float | None,
+    proposed_price: float,
+    round_num: int,
+) -> dict:
+    """Force an LLM-proposed customer price into a legal decision.
+
+    `seller_ask` is the price the player just pitched (None if their message
+    named no number); `proposed_price` is what the LLM's reply implied the
+    customer would pay. Returns {"decision": "accept"|"counter"|"leave", "price"}:
+    - accept: sale at `price`.
+    - counter: the customer's new standing offer is `price` (below the ask); the
+      player can raise the pitch or accept it.
+    - leave: the customer walks with no sale (pushed above their ceiling on the
+      final round).
+    """
+    ceiling = customer_ceiling(list_price, budget, patience_frac)
+
+    # No number named yet — nothing to resolve; hold at the list-price offer.
+    if seller_ask is None:
+        return {"decision": "counter", "price": round(list_price, 2)}
+
+    # Never turn away a fair sale: an ask at or below list is always taken.
+    if seller_ask <= list_price + _EPS:
+        return {"decision": "accept", "price": round(seller_ask, 2)}
+
+    # The ask is within what this customer will bear — pay it.
+    if seller_ask <= ceiling + _EPS:
+        return {"decision": "accept", "price": round(seller_ask, 2)}
+
+    # Asked above the ceiling.
+    if round_num + 1 >= CUSTOMER_MAX_ROUNDS:
+        return {"decision": "leave", "price": round(ceiling, 2)}
+
+    # Counter with the most they'll pay, guided by (but capped by) the LLM's
+    # proposal — never above the ceiling, the list price, or what was even asked.
+    counter = min(seller_ask, min(ceiling, max(list_price, proposed_price)))
+    return {"decision": "counter", "price": round(counter, 2)}
+
+
+def get_customer_reaction(
+    customer: dict,
+    recipe_name: str,
+    list_price: float,
+    budget: float,
+    patience_frac: float,
+    round_num: int,
+    message_history: list,
+    player_message: str,
+) -> dict:
+    """Voice the customer's next move via the LLM, then clamp it to a legal deal.
+
+    `message_history` is the prior turns of this session (see llm.customer_reply);
+    `player_message` is the vendor's latest pitch. The LLM only ever supplies a
+    `reply` and a `proposed_price` — this function turns that into an
+    authoritative decision by running it through clamp_customer_offer() exactly as
+    if it were a haggle offer, so the LLM cannot talk its way past the ceiling.
+
+    Returns {"decision": "accept"|"counter"|"leave", "price": ..., "reply": str}.
+    """
+    import llm
+
+    ceiling = customer_ceiling(list_price, budget, patience_frac)
+    voiced = llm.customer_reply(
+        customer, recipe_name, list_price, ceiling, round_num, CUSTOMER_MAX_ROUNDS,
+        message_history, player_message,
+    )
+    # The LLM reads the vendor's ask in context (ranges, "same as before" via
+    # message_history) better than a regex can. Only fall back to the regex when
+    # the LLM itself didn't surface a number, as a safety net.
+    seller_ask = voiced.get("seller_ask_price")
+    if seller_ask is None:
+        seller_ask = extract_unit_offer(player_message)
+    resolved = clamp_customer_offer(
+        list_price, budget, patience_frac, seller_ask, voiced["proposed_price"], round_num
+    )
+    reply = voiced["reply"]
+    if seller_ask is not None and abs(voiced["proposed_price"] - resolved["price"]) >= 0.005:
+        if resolved["decision"] == "accept":
+            reply = f"Deal. ${resolved['price']:.2f} it is."
+        elif resolved["decision"] == "counter":
+            reply = f"That's steep. I'll go ${resolved['price']:.2f}, no more."
+        else:
+            reply = "That's too rich for me. I'll pass."
+    return {**resolved, "reply": reply}
+
+
 # ---- LLM-voiced supplier negotiation ----------------------------------------
 # Same hidden numbers as the supplier haggle above (fair price, floor, rounds),
 # but the counter-offer is voiced by an LLM instead of picked by the midpoint

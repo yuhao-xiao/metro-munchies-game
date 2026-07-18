@@ -1,1 +1,1 @@
-"""Game-specific scenes for Rush Hour Kitchen (built on engine.scene.Scene)."""
+"""Game-specific scenes for Metro Munchies (built on engine.scene.Scene)."""

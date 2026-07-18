@@ -46,3 +46,31 @@ def test_system_prompt_forbids_promising_terms_other_than_price_and_lead_time():
     prompt = llm._system_prompt(SUP, fair_price=1.0, floor=0.8, qty=10, round_num=0, max_rounds=9)
     assert "ONLY things you can actually negotiate" in prompt
     assert "bonus" in prompt or "extra units" in prompt
+
+
+# ---- customer-side (buyer at the window) prompt ----
+
+CUST = {"name": "Foodie", "persona": "a discerning foodie."}
+
+
+def test_customer_prompt_states_the_list_price_and_ceiling():
+    prompt = llm._customer_system_prompt(
+        CUST, "Ramen", list_price=6.50, ceiling=9.00, round_num=0, max_rounds=4,
+    )
+    assert "$6.50" in prompt
+    assert "$9.00" in prompt
+    assert "Ramen" in prompt
+
+
+def test_customer_prompt_voices_the_persona():
+    prompt = llm._customer_system_prompt(
+        CUST, "Ramen", list_price=6.50, ceiling=9.00, round_num=0, max_rounds=4,
+    )
+    assert "discerning foodie" in prompt
+
+
+def test_customer_prompt_forbids_paying_above_the_ceiling():
+    prompt = llm._customer_system_prompt(
+        CUST, "Ramen", list_price=6.50, ceiling=9.00, round_num=0, max_rounds=4,
+    )
+    assert "never" in prompt.lower() and "ceiling" in prompt.lower()
