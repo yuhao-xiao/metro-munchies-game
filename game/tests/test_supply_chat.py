@@ -14,6 +14,7 @@ import pygame
 pygame.init()
 pygame.display.set_mode((1, 1))
 
+import content
 import llm
 from engine.assets import AssetStore
 from engine.input import InputState
@@ -98,3 +99,37 @@ def test_chat_log_lines_wrap_long_supplier_replies_to_box_width():
 
     assert len(lines) > 1
     assert all(font.size(line)[0] <= 220 for _, line in lines)
+
+
+def test_picking_an_off_season_ingredient_shows_the_hint_and_rolls_hidden_quality():
+    # day_01 is authored as "summer"; pumpkin is tagged "seasonal": "autumn" in
+    # content/ingredients.json — off-season here, so it should surface the probe
+    # hint and a hidden_quality roll.
+    game = FakeGame()
+    run = RunState(day=1)
+    scene = SupplyScene(game, run)
+    sid = next(s for s in scene.unlocked if "pumpkin" in scene.suppliers[s]["sells"])
+    scene._open_deal(sid)
+    scene._pick_ingredient("pumpkin")
+
+    assert scene.deal["hint"] is not None
+    assert "Pumpkin" in scene.deal["hint"]
+    assert scene.deal["chat"][1] == ("system", scene.deal["hint"])
+    assert scene.deal["hidden_quality"] is not None
+
+
+def test_buy_shortens_shelf_life_for_a_low_hidden_quality_lot(monkeypatch):
+    import sourcing_risk as sr
+
+    scene, run = _open_first_ingredient()
+    ing = scene.deal["sel_ing"]
+    monkeypatch.setattr(sr, "quality_shelf_multiplier", lambda q: 0.5)
+    scene._accept_ask()
+
+    full_shelf = content.ingredients()[ing]["shelf_life_days"]
+    lots = run.inventory.get(ing) or [
+        lot for d in run.pending_deliveries if d.ingredient == ing for lot in [d]
+    ]
+    assert lots
+    got_shelf = lots[0].days_left if hasattr(lots[0], "days_left") else lots[0].shelf_life_days
+    assert got_shelf < full_shelf

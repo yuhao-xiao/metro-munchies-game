@@ -14,7 +14,7 @@ import re
 
 
 OPEN_MARKUP = 0.10  # opening ask sits this fraction above fair
-MAX_ROUNDS = 3
+MAX_ROUNDS = 9  # a hard cap on patience; players can accept or walk any round before this
 _EPS = 1e-6
 
 _MONEY_RE = re.compile(

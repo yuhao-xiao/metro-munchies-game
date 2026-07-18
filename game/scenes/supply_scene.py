@@ -36,6 +36,7 @@ import pygame
 import content
 import negotiation as neg
 import service_logic as sl
+import sourcing_risk as sr
 import tilemap as tm
 import ui
 from engine import config
@@ -265,13 +266,28 @@ class SupplyScene(GameScene):
             "qty": 0, "ask": 0.0, "round": 0,
             "msg": "Pick an ingredient to haggle.",
             "history": [], "chat": [], "input_text": "", "sending": False,
+            "hidden_quality": None, "hint": None,
         }
 
     def _pick_ingredient(self, ing: str) -> None:
-        self.deal["sel_ing"] = ing
-        self.deal["qty"] = self._dsupplier()["min_order"]
+        d = self.deal
+        d["sel_ing"] = ing
+        d["qty"] = self._dsupplier()["min_order"]
+        # Hidden per-lot condition, rolled once per (day, supplier, ingredient) so it's
+        # stable for this visit — off-season stock and less-reliable suppliers bias it
+        # lower, but it's never shown to the player directly (see sourcing_risk.py).
+        # `hint` is the one thing that IS shown: a rule-based, truthful nudge to probe,
+        # not a claim about how this particular lot turned out.
+        ing_data = content.ingredients()[ing]
+        level_season = self.level.get("season")
+        off_season = sr.is_off_season(ing_data, level_season)
+        d["hidden_quality"] = sr.hidden_quality(
+            ing, self._dsupplier()["name"], self.run.day, self.run.seed, off_season,
+            self._dsupplier()["reliability"],
+        )
+        d["hint"] = sr.season_hint(ing_data["name"], ing_data, level_season)
         self._reset_negotiation()
-        self.deal["mode"] = "haggle"
+        d["mode"] = "haggle"
 
     def _reset_negotiation(self) -> None:
         d = self.deal
@@ -279,6 +295,8 @@ class SupplyScene(GameScene):
         d["ask"] = neg.opening_ask(self._dsupplier(), self._dbase(), d["qty"])
         d["history"] = []
         d["chat"] = [("them", f"They're asking ${d['ask']:.2f}/unit for the {content.ingredients()[d['sel_ing']]['name']}.")]
+        if d.get("hint"):
+            d["chat"].append(("system", d["hint"]))
         d["input_text"] = ""
         d["msg"] = "Type an offer or a case for a better price, then Enter/Send."
 
@@ -298,7 +316,8 @@ class SupplyScene(GameScene):
         d["sending"] = True
         try:
             res = neg.get_supplier_reaction(
-                self._dsupplier(), self._dbase(), d["qty"], d["ask"], d["round"], d["history"], msg
+                self._dsupplier(), self._dbase(), d["qty"], d["ask"], d["round"], d["history"], msg,
+                hidden_quality=d["hidden_quality"],
             )
         except Exception:
             d["chat"].append(("system", "Connection hiccup reaching the supplier — try again, or Accept the standing ask."))
@@ -330,7 +349,11 @@ class SupplyScene(GameScene):
         self.run.cash -= total
         sup = self._dsupplier()
         ing = d["sel_ing"]
+        # The hidden per-lot condition never touches price — only shows up here, as a
+        # shortened shelf life the player only discovers once it's already spoiling.
+        # That's the payoff for skipping the probe when `hint` warned something was off.
         shelf = content.ingredients()[ing]["shelf_life_days"]
+        shelf = max(1, round(shelf * sr.quality_shelf_multiplier(d["hidden_quality"])))
         lead = sup["lead_time_days"]
         if lead <= 0:
             sl.add_stock(self.run.inventory, ing, d["qty"], shelf)
@@ -551,12 +574,16 @@ class SupplyScene(GameScene):
                 color=ui.ACCENT if is_corp else ui.GOOD, center=True)
         ui.text(surface, a, "Pick an ingredient to haggle:", (DEAL_BOX.x + 20, DEAL_BOX.y + 46),
                 size=14, color=ui.DIM)
+        level_season = self.level.get("season")
         for rect, ing in self._deal_ingredient_cells():
             data = content.ingredients()[ing]
             hov = rect.collidepoint(mp)
+            off_season = sr.is_off_season(data, level_season)
             ui.panel(surface, rect, ui.PANEL_HI if hov else ui.PANEL,
-                     border=ui.ACCENT if hov else ui.DIM)
-            ui.text(surface, a, data["name"], (rect.x + 6, rect.y + 2), size=13)
+                     border=ui.WARN if off_season else (ui.ACCENT if hov else ui.DIM))
+            label = f"{data['name']}  ⚠" if off_season else data["name"]
+            ui.text(surface, a, label, (rect.x + 6, rect.y + 2), size=13,
+                    color=ui.WARN if off_season else ui.WHITE)
             have = sl.inv_qty(self.run.inventory, ing)
             fair = neg.fair_unit_price(sup, data["base_price"], sup["min_order"])
             ui.text(surface, a, f"~${fair:.2f}  have {have}", (rect.x + 6, rect.y + 16),
