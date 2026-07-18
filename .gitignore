@@ -223,6 +223,9 @@ __marimo__/
 # pixelart_mcp generated exports
 pixelart_mcp/output/
 
+# per-player saved audio preferences (settings.py)
+game/user_settings.json
+
 reference-map.png
 # regenerable QA render from content/generate_traffic_map.py
 content/_overlay.png

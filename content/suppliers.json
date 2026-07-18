@@ -1,6 +1,7 @@
 {
   "produce_farm": {
     "name": "Green Acres Farm",
+    "kind": "local",
     "sprite": "assets/images/buildings/produce_farm.png",
     "sells": ["lettuce", "tomato", "onion", "potato", "pepper", "pumpkin", "berries"],
     "price_multiplier": 0.85,
@@ -14,6 +15,7 @@
   },
   "butcher": {
     "name": "Prime Cut Butchers",
+    "kind": "local",
     "sprite": "assets/images/buildings/butcher.png",
     "sells": ["patty", "chicken", "fish"],
     "price_multiplier": 0.90,
@@ -27,6 +29,7 @@
   },
   "bakery": {
     "name": "Rise & Shine Bakery",
+    "kind": "local",
     "sprite": "assets/images/buildings/bakery.png",
     "sells": ["bun", "flour", "tortilla"],
     "price_multiplier": 0.88,
@@ -40,6 +43,7 @@
   },
   "dairy": {
     "name": "Meadowbrook Dairy",
+    "kind": "local",
     "sprite": "assets/images/buildings/dairy.png",
     "sells": ["milk", "cheese", "egg"],
     "price_multiplier": 0.87,
@@ -53,6 +57,7 @@
   },
   "coffee_roaster": {
     "name": "Ember Roastery",
+    "kind": "local",
     "sprite": "assets/images/buildings/coffee_roaster.png",
     "sells": ["coffee_beans", "sugar"],
     "price_multiplier": 0.92,
@@ -66,6 +71,7 @@
   },
   "drink_distributor": {
     "name": "CityWide Beverages",
+    "kind": "corp",
     "sprite": "assets/images/buildings/drink_distributor.png",
     "sells": ["cup", "ice", "milk", "sugar"],
     "price_multiplier": 0.80,
@@ -79,6 +85,7 @@
   },
   "wholesale_market": {
     "name": "Downtown Wholesale Market",
+    "kind": "corp",
     "sprite": "assets/images/buildings/wholesale_market.png",
     "sells": ["bun", "patty", "cheese", "lettuce", "tomato", "onion", "potato", "tortilla", "beans", "coffee_beans", "milk", "cup", "noodles_raw", "flour", "egg", "chicken", "fish", "rice", "sugar", "ice", "pepper", "pumpkin", "berries"],
     "price_multiplier": 1.15,

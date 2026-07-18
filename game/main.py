@@ -8,9 +8,12 @@ Run with:  python game/main.py
 import sys
 
 import content
+import settings
 from engine.core import Game
 from scenes.title_scene import TitleScene
 from state import RunState
+
+BGM_PATH = content.asset_path("assets/audio/The_Final_Order.mp3")
 
 
 def build_run() -> RunState:
@@ -20,6 +23,12 @@ def build_run() -> RunState:
 
 def main() -> None:
     game = Game()
+
+    saved = settings.load()
+    game.audio.set_music_volume(saved.music_volume)
+    game.audio.set_sfx_volume(saved.sfx_volume)
+    game.audio.play_music(BGM_PATH)  # loops for the whole session, across every scene
+
     run = build_run()
     if "--edit" in sys.argv:
         from scenes.graph_editor_scene import GraphEditorScene
