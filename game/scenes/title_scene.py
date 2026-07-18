@@ -13,6 +13,9 @@ RIGHT_MARGIN = 64
 BUTTON_W = 260
 SCRIM_W = 420
 MARGIN_X = config.SCREEN_W - RIGHT_MARGIN - BUTTON_W
+HEADER_CENTER_X = (MARGIN_X - 16) + (BUTTON_W + 32) // 2
+LOGO_TARGET_W = 320
+HAT_TARGET_W = 70
 
 
 class TitleScene(GameScene):
@@ -25,6 +28,18 @@ class TitleScene(GameScene):
         self.bg_rect = self.bg_img.get_rect(center=(config.SCREEN_W // 2, config.SCREEN_H // 2))
         self.scrim = pygame.Surface((SCRIM_W, config.SCREEN_H), pygame.SRCALPHA)
         self.scrim.fill((20, 14, 18, 170))
+
+        raw_logo = self.game.assets.image(content.asset_path("assets/logo.png"))
+        logo_scale = LOGO_TARGET_W / raw_logo.get_width()
+        logo_size = (LOGO_TARGET_W, int(raw_logo.get_height() * logo_scale))
+        self.logo_img = pygame.transform.smoothscale(raw_logo, logo_size)
+        self.logo_rect = self.logo_img.get_rect(midtop=(HEADER_CENTER_X, 108))
+
+        raw_hat = self.game.assets.image(content.asset_path("assets/hat.png"))
+        hat_scale = HAT_TARGET_W / raw_hat.get_width()
+        hat_size = (HAT_TARGET_W, int(raw_hat.get_height() * hat_scale))
+        self.hat_img = pygame.transform.smoothscale(raw_hat, hat_size)
+        self.hat_rect = self.hat_img.get_rect(midbottom=(HEADER_CENTER_X, self.logo_rect.top + 14))
 
     def _start_rect(self) -> pygame.Rect:
         return pygame.Rect(MARGIN_X, 280, BUTTON_W, 48)
@@ -69,8 +84,8 @@ class TitleScene(GameScene):
         a = self.game.assets
         mp = pygame.mouse.get_pos()
 
-        ui.text(surface, a, "RUSH HOUR KITCHEN", (MARGIN_X, 120), size=40, color=ui.ACCENT)
-        ui.text(surface, a, "a NYC food-truck sim", (MARGIN_X, 168), size=18, color=ui.DIM)
+        surface.blit(self.hat_img, self.hat_rect)
+        surface.blit(self.logo_img, self.logo_rect)
 
         ui.panel(surface, (MARGIN_X - 16, 260, BUTTON_W + 32, 212), ui.PANEL)
         ui.button(surface, a, self._start_rect(), "Start Shift", mp)

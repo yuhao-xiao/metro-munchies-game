@@ -2,7 +2,7 @@
 
 ## Purpose and claims
 
-Rush Hour Kitchen uses a deterministic, behaviorally calibrated pedestrian
+Metro Munchies uses a deterministic, behaviorally calibrated pedestrian
 model. It is intended to make choices such as “Financial District at lunch” or
 “Lower East Side on Friday night” behave plausibly. It is **not** a live feed,
 an exact pedestrian count, or a block-level forecast. Absolute counts from

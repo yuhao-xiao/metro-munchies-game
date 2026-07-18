@@ -66,6 +66,20 @@ def neighborhoods() -> dict:
     return _load("neighborhoods")
 
 
+def service_layout() -> dict | None:
+    """Hand-drawn wall/counter collider layout for ServiceScene, saved by the
+    in-truck collider editor (press L while playing). None if nothing has been
+    saved yet — ServiceScene falls back to its built-in geometry in that case."""
+    if "service_layout" in _cache:
+        return _cache["service_layout"]
+    path = _CONTENT_DIR / "service_layout.json"
+    if not path.exists():
+        return None
+    with open(path, encoding="utf-8") as f:
+        _cache["service_layout"] = json.load(f)
+    return _cache["service_layout"]
+
+
 def day(n: int) -> dict:
     key = f"levels/day_{n:02d}"
     if key not in _cache:

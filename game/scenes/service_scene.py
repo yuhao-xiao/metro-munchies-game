@@ -20,8 +20,10 @@ orders want the same recipe, gathering for one batches in every matching order
 stations and one grill timer produces several plated dishes at once.
 """
 
+import json
 import math
 import random
+import threading
 from collections import Counter
 
 import pygame
@@ -68,6 +70,9 @@ CDEPTH = 72  # depth of the built-in counters that line the truck walls
 QUEUE_X = 150  # customers queue on the sidewalk to the LEFT of the service window
 CUSTOMER_SPEED = 100.0  # walk-up / walk-off pace on the kerb
 TRUCK_IMAGE = "assets/images/truck.png"  # painted kitchen interior backdrop
+HAGGLE_TIME_SCALE = 0.1  # the rush crawls at 1/10 speed while haggling at the window
+HAGGLE_INPUT_MAX = 140   # characters accepted in the haggle chat input box
+HAGGLE_BOX = pygame.Rect(160, 70, 480, 430)  # register haggle chat overlay panel (screen space)
 
 # ---- render palette (visual only; never affects gameplay/collision) ----
 C_BG = (22, 20, 26)          # letterbox behind everything
@@ -90,7 +95,6 @@ C_RACK = (40, 36, 40)        # hanging pot rack / ticket rail ironwork
 C_RACK_HI = (92, 86, 88)
 C_TICKET = (232, 224, 202)   # blank order-chit paper on the ticket rail
 C_TICKET_LO = (150, 130, 90)
-HINT_ICON_SIZE = 26  # floating silhouette hints above stations (world-space)
 
 
 def _center(e: Entity) -> tuple[float, float]:
@@ -98,6 +102,10 @@ def _center(e: Entity) -> tuple[float, float]:
     if c:
         return (t.x + c.w / 2, t.y + c.h / 2)
     return (t.x, t.y)
+
+
+def _rect_from(d: dict) -> pygame.Rect:
+    return pygame.Rect(d["x"], d["y"], d["w"], d["h"])
 
 
 class ServiceScene(GameScene):
@@ -116,7 +124,13 @@ class ServiceScene(GameScene):
         self.toast_t = 0.0
         self._inv_icons: dict[str, pygame.Surface] = {}
         self._dish_icons: dict[str, pygame.Surface] = {}
-        self._hint_icons: dict[str, pygame.Surface] = {}
+
+        # ---- collider editor (dev tool, toggled with L) ----
+        self.editing = False
+        self._layout: list[dict] = []  # [{"label": str, "entity": Entity}] — walls/counters
+        self._edit_sel: int | None = None
+        self._edit_drag: dict | None = None
+        self._edit_msg = "drag empty space: new · drag body: move · drag corner: resize · DEL delete · S save"
 
         run.today = {"revenue": 0.0, "tips": 0.0, "served": 0, "lost": 0}
 
@@ -164,7 +178,7 @@ class ServiceScene(GameScene):
     def _build_room(self) -> None:
         self.chef = (
             Entity()
-            .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 80))
+            .add(Transform(INTERIOR.centerx - 20, INTERIOR.bottom - 130))
             .add(Velocity())
             .add(Collider(40, 40))
             .add(TopDownControlled(CHEF_SPEED))
@@ -173,26 +187,38 @@ class ServiceScene(GameScene):
         )
         self.entities.append(self.chef)
 
-        for r in (
-            pygame.Rect(INTERIOR.left - WALL, INTERIOR.top, WALL, INTERIOR.h),
-            pygame.Rect(INTERIOR.right, INTERIOR.top, WALL, INTERIOR.h),
-            pygame.Rect(INTERIOR.left - WALL, INTERIOR.top - WALL, INTERIOR.w + 2 * WALL, WALL),
-            pygame.Rect(INTERIOR.left - WALL, INTERIOR.bottom, INTERIOR.w + 2 * WALL, WALL),
-        ):
-            self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
+        # Walls and the built-in counters (service window down the LEFT wall
+        # facing the queue, a cook line across the top, a prep line down the
+        # right) are solid, invisible collision boxes seated under the painted
+        # truck art — the chef works *in front of* them, never through them,
+        # and each station is a feature seated into a counter's work surface,
+        # so the kitchen reads as one continuous space. Their geometry comes
+        # from content/service_layout.json if the in-truck collider editor
+        # (press L) has ever saved one; otherwise it's computed from the
+        # INTERIOR/WALL/CDEPTH constants below.
+        layout = content.service_layout()
+        if layout:
+            wall_rects = [_rect_from(w) for w in layout["walls"]]
+            top = _rect_from(layout["counters"]["top"])
+            right = _rect_from(layout["counters"]["right"])
+            window = _rect_from(layout["counters"]["window"])
+        else:
+            wall_rects = [
+                pygame.Rect(INTERIOR.left - WALL, INTERIOR.top, WALL, INTERIOR.h),
+                pygame.Rect(INTERIOR.right, INTERIOR.top, WALL, INTERIOR.h),
+                pygame.Rect(INTERIOR.left - WALL, INTERIOR.top - WALL, INTERIOR.w + 2 * WALL, WALL),
+                pygame.Rect(INTERIOR.left - WALL, INTERIOR.bottom, INTERIOR.w + 2 * WALL, WALL),
+            ]
+            window = pygame.Rect(INTERIOR.left, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
+            top = pygame.Rect(INTERIOR.left + CDEPTH, INTERIOR.top, INTERIOR.w - CDEPTH, CDEPTH)
+            right = pygame.Rect(INTERIOR.right - CDEPTH, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
 
-        # Built-in counters line the walls: the service window down the LEFT wall
-        # (facing the queue on the sidewalk), a cook line across the top, and a
-        # prep line down the right. They are solid (the chef works *in front of*
-        # them, never through them) and each station is a non-solid feature seated
-        # into the counter's work surface, so the kitchen reads as one continuous
-        # space instead of icons on the floor.
-        window = pygame.Rect(INTERIOR.left, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
-        top = pygame.Rect(INTERIOR.left + CDEPTH, INTERIOR.top, INTERIOR.w - CDEPTH, CDEPTH)
-        right = pygame.Rect(INTERIOR.right - CDEPTH, INTERIOR.top + CDEPTH, CDEPTH, INTERIOR.h - CDEPTH)
+        for i, r in enumerate(wall_rects, start=1):
+            self._add_layout_rect(r, f"wall {i}")
+        self._add_layout_rect(top, "counter: top")
+        self._add_layout_rect(right, "counter: right")
+        self._add_layout_rect(window, "counter: window")
         self.counters = [top, right, window]
-        for r in self.counters:
-            self.entities.append(Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h)))
 
         self.stations: list[Entity] = []
 
@@ -219,14 +245,27 @@ class ServiceScene(GameScene):
             window.centerx, window.centery, "register",
             content.asset_path("assets/images/equipment/register.png"))
 
+    def _add_layout_rect(self, r: pygame.Rect, label: str, required: bool = True) -> Entity:
+        """A solid, invisible collider (a wall or built-in counter) — also
+        registered in self._layout so the collider editor can show, drag,
+        resize, or (if not `required`) delete it. The 4 walls + 3 named
+        counters are `required`: deleting one would either open a hole in the
+        room or break the save format (which expects top/right/window), so
+        the editor only lets those be moved/resized, not removed."""
+        e = Entity().add(Transform(r.x, r.y)).add(Collider(r.w, r.h))
+        self.entities.append(e)
+        self._layout.append({"label": label, "entity": e, "required": required})
+        return e
+
     def _add_station(self, cx, cy, kind, img, categories=()) -> Entity:
-        """Seat a station into a counter: its collider is non-solid (the counter
-        does the blocking) and its Transform is placed so `_center` returns
-        exactly (cx, cy) for interaction-range and sprite centring."""
+        """Seat a station into a counter: its collider is solid — the equipment
+        itself is the obstacle the chef bumps into — and its Transform is placed
+        so `_center` returns exactly (cx, cy) for interaction-range and sprite
+        centring."""
         st = (
             Entity()
             .add(Transform(cx - 24, cy - 24))
-            .add(Collider(48, 48, solid=False))
+            .add(Collider(48, 48))
             .add(Station(kind, categories=categories))
             .add(Sprite(img))
         )
@@ -385,17 +424,24 @@ class ServiceScene(GameScene):
         self._say(f"Order taken: {dish} for {name}")
 
     def _open_register(self, carry: Carry) -> None:
-        """Start talking price with a matching customer whose order has been
-        taken (M4 haggle overlay). The rush keeps running underneath — the
-        customer's own patience is the clock, and other customers keep waiting."""
+        """Start haggling price with a matching customer whose order has been
+        taken — a typed chat, the same as the supply phase but flipped: the
+        player pitches an asking price and the LLM-voiced customer replies. The
+        rush keeps running underneath (slowed to 1/10 speed while the overlay is
+        open) — the customer's own patience is the clock, other customers wait."""
         dish = carry.items[0]
         for c in self._customers():
             cust = c.get(Customer)
             if cust.state == "ordered" and cust.order_recipe == dish:
-                list_price = self.makeable[dish]["sell_price"]
-                self.haggle = {"cust": c, "price": round(list_price, 2), "list": list_price,
-                               "round": 0, "counter": None,
-                               "msg": "Set your price, then Propose (or serve at list)."}
+                list_price = round(self.makeable[dish]["sell_price"], 2)
+                r = self.makeable[dish]
+                self.haggle = {
+                    "cust": c, "recipe": dish, "list": list_price, "offer": list_price,
+                    "round": 0, "history": [], "input_text": "", "sending": False,
+                    "pending_msg": "", "result": None, "last_decision": None,
+                    "chat": [("them", f"I'll take the {r['name']}. What do I owe you?")],
+                    "msg": "Pitch a price, then Enter/Send — or Accept to sell at their offer.",
+                }
                 return
         self._say("Nobody here ordered that")
 
@@ -412,58 +458,259 @@ class ServiceScene(GameScene):
         mt.x, mt.y, mt.arrived = QUEUE_X, 640, False
         self.chef.get(Carry).items.remove(cust.order_recipe)
         self.haggle = None
-        self._say(f"Sold for ${money['total']:.2f}!")
+        self._say(f"Sold for ${money['total']:.2f}!  (${money['base']:.2f} + ${money['tip']:.2f} tip)")
 
-    # ---- register haggle overlay ----
+    # ---- register haggle overlay (typed LLM chat; mirror of SupplyScene) ----
     def _haggle_buttons(self):
+        b = HAGGLE_BOX
         return {
-            "minus": pygame.Rect(300, 300, 40, 40),
-            "plus": pygame.Rect(460, 300, 40, 40),
-            "propose": pygame.Rect(300, 360, 200, 40),
-            "list": pygame.Rect(300, 410, 95, 36),
-            "cancel": pygame.Rect(405, 410, 95, 36),
+            "input":  pygame.Rect(b.x + 20, b.bottom - 150, b.w - 40, 32),
+            "send":   pygame.Rect(b.x + 20, b.bottom - 108, 140, 36),
+            "accept": pygame.Rect(b.x + 180, b.bottom - 108, 170, 36),
+            "back":   pygame.Rect(b.x + 370, b.bottom - 108, 90, 36),
         }
 
     def _haggle_click(self, pos) -> None:
         h = self.haggle
         b = self._haggle_buttons()
-        if b["minus"].collidepoint(pos):
-            h["price"] = max(round(h["list"] * 0.5, 2), round(h["price"] - 0.25, 2))
-        elif b["plus"].collidepoint(pos):
-            h["price"] = round(h["price"] + 0.25, 2)
-        elif b["list"].collidepoint(pos):
-            self._complete_sale(h["cust"], h["list"])
-        elif b["cancel"].collidepoint(pos):
+        if b["back"].collidepoint(pos):  # bail out even while a reply is pending
             self.haggle = None
-        elif b["propose"].collidepoint(pos):
-            self._haggle_propose()
+            return
+        if h["sending"]:
+            return
+        if b["send"].collidepoint(pos):
+            self._haggle_send()
+        elif b["accept"].collidepoint(pos):
+            self._complete_sale(h["cust"], h["offer"])
 
-    def _haggle_propose(self) -> None:
+    def _haggle_type(self, input_state) -> None:
         h = self.haggle
+        if input_state.text_input:
+            h["input_text"] = (h["input_text"] + input_state.text_input)[:HAGGLE_INPUT_MAX]
+        if ui.just_pressed(self.prev_input, input_state, pygame.K_BACKSPACE):
+            h["input_text"] = h["input_text"][:-1]
+        if ui.just_pressed(self.prev_input, input_state, pygame.K_RETURN):
+            self._haggle_send()
+
+    def _haggle_send(self) -> None:
+        """Fire off the player's pitch on a background thread so the rush keeps
+        ticking (at 1/10 speed) instead of hard-blocking on the network call.
+        The reply is picked up and applied on the main thread by _haggle_poll()."""
+        h = self.haggle
+        msg = h["input_text"].strip()
+        if not msg or h["sending"]:
+            return
+        h["chat"].append(("you", msg))
+        h["input_text"] = ""
+        h["pending_msg"] = msg
+        h["result"] = None
+        h["sending"] = True
         cust = h["cust"].get(Customer)
         frac = cust.patience_left / cust.patience_max
-        res = neg.customer_reaction(h["list"], h["price"], cust.budget, frac, h["round"])
+        args = (
+            content.customers()[cust.archetype], self.makeable[h["recipe"]]["name"],
+            h["list"], cust.budget, frac, h["round"], list(h["history"]), msg,
+        )
+
+        def worker(target=h, call_args=args):
+            try:
+                target["result"] = ("ok", neg.get_customer_reaction(*call_args))
+            except Exception:
+                target["result"] = ("err", None)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _haggle_poll(self) -> None:
+        """Fold a finished background reply into the live haggle on the main
+        thread. No-op until the worker has posted a result."""
+        h = self.haggle
+        if not h or not h["sending"] or h["result"] is None:
+            return
+        status, res = h["result"]
+        h["result"] = None
+        h["sending"] = False
+        if status == "err":
+            h["chat"].append(("system", "They didn't catch that — try again, or Accept their offer."))
+            return
+        cust = h["cust"].get(Customer)
+        h["history"].append({"role": "user", "content": h["pending_msg"]})
+        h["history"].append({"role": "assistant", "content": res["reply"]})
+        h["chat"].append(("them", res["reply"]))
+        h["last_decision"] = res["decision"]
         if res["decision"] == "accept":
             self._complete_sale(h["cust"], res["price"])
         elif res["decision"] == "counter":
-            h["counter"] = res["price"]
-            h["price"] = res["price"]
+            h["offer"] = res["price"]
             h["round"] += 1
-            h["msg"] = f"\"I'll pay ${res['price']:.2f}, no more.\"  Propose to accept."
-        else:
+            h["msg"] = f"They'll pay ${h['offer']:.2f}  (round {h['round'] + 1}/{neg.CUSTOMER_MAX_ROUNDS})"
+        else:  # leave
             self.run.reputation = max(0.0, self.run.reputation - 0.05)
             self._say(f"{content.customers()[cust.archetype]['name']} balked at the price!")
             self.haggle = None
 
+    def _haggle_mood(self) -> tuple[str, tuple[int, int, int]]:
+        """A read on how the customer feels right now, so the player can tell
+        when they're getting annoyed before they walk. Driven by their reaction
+        to the last pitch and their remaining patience/rounds."""
+        h = self.haggle
+        cust = h["cust"].get(Customer)
+        frac = cust.patience_left / cust.patience_max
+        rounds_left = neg.CUSTOMER_MAX_ROUNDS - h["round"]
+        last = h["last_decision"]
+        if last == "accept":
+            return ("Happy", ui.GOOD)
+        if frac < 0.25 or rounds_left <= 1:
+            return ("Fed up", ui.BAD)
+        if last == "counter":
+            return ("Unconvinced", ui.WARN)
+        if frac < 0.5:
+            return ("Impatient", ui.WARN)
+        return ("Listening", ui.DIM)
+
     def _say(self, msg: str) -> None:
         self.toast, self.toast_t = msg, 2.2
+
+    # ---- collider editor (dev tool: press L to fix wall/counter geometry
+    # that doesn't line up with the painted truck art, by eye, on the real
+    # scene) ----
+    def _rect_of(self, e: Entity) -> pygame.Rect:
+        t, c = e.get(Transform), e.get(Collider)
+        return pygame.Rect(int(t.x), int(t.y), int(c.w), int(c.h))
+
+    def _layout_at(self, pos) -> int | None:
+        for i in reversed(range(len(self._layout))):
+            if self._rect_of(self._layout[i]["entity"]).collidepoint(pos):
+                return i
+        return None
+
+    def _resize_handle(self, rect: pygame.Rect) -> pygame.Rect:
+        return pygame.Rect(rect.right - 8, rect.bottom - 8, 16, 16)
+
+    def _edit_input(self, cur) -> None:
+        prev = self.prev_input
+        if ui.just_pressed(prev, cur, pygame.K_DELETE) or ui.just_pressed(prev, cur, pygame.K_BACKSPACE):
+            if self._edit_sel is not None:
+                if self._layout[self._edit_sel]["required"]:
+                    self._edit_msg = "can't delete a built-in wall/counter — drag it instead"
+                else:
+                    removed = self._layout.pop(self._edit_sel)
+                    self.entities.remove(removed["entity"])
+                    self._edit_sel = None
+                    self._edit_msg = f"deleted {removed['label']}"
+            return
+        if ui.just_pressed(prev, cur, pygame.K_s):
+            self._save_layout()
+            return
+
+        left = cur.mouse_pressed[0]
+        press = left and not prev.mouse_pressed[0]
+        release = (not left) and prev.mouse_pressed[0]
+        pos = cur.mouse_pos
+
+        if press:
+            if self._edit_sel is not None:
+                rect = self._rect_of(self._layout[self._edit_sel]["entity"])
+                if self._resize_handle(rect).collidepoint(pos):
+                    self._edit_drag = {"mode": "resize", "idx": self._edit_sel}
+                    return
+            hit = self._layout_at(pos)
+            if hit is not None:
+                rect = self._rect_of(self._layout[hit]["entity"])
+                self._edit_sel = hit
+                self._edit_drag = {"mode": "move", "idx": hit,
+                                    "offset": (pos[0] - rect.x, pos[1] - rect.y)}
+            else:
+                self._edit_sel = None
+                self._edit_drag = {"mode": "draw", "start": pos}
+        elif left and self._edit_drag:
+            mode = self._edit_drag["mode"]
+            if mode == "move":
+                e = self._layout[self._edit_drag["idx"]]["entity"]
+                ox, oy = self._edit_drag["offset"]
+                t = e.get(Transform)
+                t.x, t.y = pos[0] - ox, pos[1] - oy
+            elif mode == "resize":
+                e = self._layout[self._edit_drag["idx"]]["entity"]
+                t, c = e.get(Transform), e.get(Collider)
+                c.w = max(8, pos[0] - t.x)
+                c.h = max(8, pos[1] - t.y)
+            # "draw" only finalizes on release; render() shows a live preview
+        elif release and self._edit_drag:
+            if self._edit_drag["mode"] == "draw":
+                sx, sy = self._edit_drag["start"]
+                ex, ey = pos
+                x, y, w, h = min(sx, ex), min(sy, ey), abs(ex - sx), abs(ey - sy)
+                if w >= 6 and h >= 6:
+                    label = f"wall {len(self._layout) + 1}"
+                    self._add_layout_rect(pygame.Rect(x, y, w, h), label, required=False)
+                    self._edit_sel = len(self._layout) - 1
+                    self._edit_msg = f"added {label}  {w}x{h} @ ({x},{y})"
+            self._edit_drag = None
+
+    def _save_layout(self) -> None:
+        walls, counters = [], {}
+        for item in self._layout:
+            rect = self._rect_of(item["entity"])
+            rec = {"x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h}
+            if item["label"].startswith("counter: "):
+                counters[item["label"].split(": ", 1)[1]] = rec
+            else:
+                walls.append(rec)
+        path = content._CONTENT_DIR / "service_layout.json"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"walls": walls, "counters": counters}, f, indent=2)
+        content._cache.pop("service_layout", None)
+        self._edit_msg = f"saved {len(walls)} walls + {len(counters)} counters to service_layout.json"
+
+    def _draw_layout_editor(self, surface: pygame.Surface) -> None:
+        """Overlay every wall/counter collider on top of the (frozen) live
+        scene so they can be lined up against the painted truck art by eye:
+        translucent fill + outline + label, gold when selected, a resize
+        handle on the selected rect, and a live preview while drag-drawing."""
+        a = self.game.assets
+        for i, item in enumerate(self._layout):
+            rect = self._rect_of(item["entity"])
+            sel = i == self._edit_sel
+            color = ui.ACCENT if sel else (ui.GOOD if item["required"] else ui.BAD)
+            fill = pygame.Surface(rect.size, pygame.SRCALPHA)
+            fill.fill((*color, 60))
+            surface.blit(fill, rect.topleft)
+            pygame.draw.rect(surface, color, rect, width=2)
+            ui.text(surface, a, item["label"], (rect.x + 3, rect.y + 1), size=11, color=ui.WHITE)
+            if sel:
+                pygame.draw.rect(surface, ui.ACCENT, self._resize_handle(rect))
+
+        if self._edit_drag and self._edit_drag["mode"] == "draw":
+            sx, sy = self._edit_drag["start"]
+            ex, ey = pygame.mouse.get_pos()
+            x, y, w, h = min(sx, ex), min(sy, ey), abs(ex - sx), abs(ey - sy)
+            pygame.draw.rect(surface, ui.ACCENT, (x, y, w, h), width=2)
+
+        ui.panel(surface, (0, 0, config.SCREEN_W, 24), (16, 18, 24))
+        ui.text(surface, a, "COLLIDER EDITOR  (green = built-in wall/counter, red = custom, gold = selected)",
+                (10, 4), size=13, color=ui.ACCENT)
+        ui.panel(surface, (0, config.SCREEN_H - 22, config.SCREEN_W, 22), (16, 18, 24))
+        ui.text(surface, a, self._edit_msg, (10, config.SCREEN_H - 18), size=12, color=ui.WHITE)
 
     # ---- loop ----
     def on_input(self, input_state) -> None:
         self.cur_input = input_state
+        if ui.just_pressed(self.prev_input, input_state, pygame.K_l):
+            self.editing = not self.editing
+            self._edit_sel = None
+            self._edit_drag = None
+            self._edit_msg = ("drag empty space: new · drag body: move · drag corner: resize"
+                               " · DEL delete · S save · L exit" if self.editing
+                               else "layout editor closed")
+            return
+        if self.editing:
+            self._edit_input(input_state)
+            return
         if self.haggle:
             if ui.mouse_just_clicked(self.prev_input, input_state):
                 self._haggle_click(input_state.mouse_pos)
+            if self.haggle:  # a click may have closed the overlay (accept/back/leave)
+                self._haggle_type(input_state)
             return
         if ui.just_pressed(self.prev_input, input_state, pygame.K_m):
             from scenes.map_scene import MapViewScene  # live foot-traffic reference
@@ -480,17 +727,26 @@ class ServiceScene(GameScene):
             self.want_interact = True
 
     def update(self, dt: float) -> None:
+        if self.editing:  # the rush is fully paused while drawing colliders
+            return
+        # Apply any finished background haggle reply first — it may close the
+        # overlay (accept/leave), which lets the rush snap back to full speed.
+        if self.haggle:
+            self._haggle_poll()
+        # While a haggle chat is open the rush keeps running, but crawls at 1/10
+        # speed so the queue's patience doesn't drain while the player types.
+        sim_dt = dt * HAGGLE_TIME_SCALE if self.haggle else dt
         if self.cur_input is not None and not self.haggle:
             topdown_input_system(self.entities, self.cur_input)
         elif self.haggle:  # freeze the chef while talking price
             self.chef.get(Velocity).dx = self.chef.get(Velocity).dy = 0.0
-        move_target_system(self.entities, dt)
-        movement_x_system(self.entities, dt)
+        move_target_system(self.entities, sim_dt)
+        movement_x_system(self.entities, sim_dt)
         collision_x_system(self.entities)
-        movement_y_system(self.entities, dt)
+        movement_y_system(self.entities, sim_dt)
         collision_y_system(self.entities)
-        patience_system(self.entities, dt, slowed=self.haggle["cust"] if self.haggle else None)
-        cooking_system(self.entities, dt)
+        patience_system(self.entities, sim_dt)
+        cooking_system(self.entities, sim_dt)
 
         for c in self._customers():
             cust = c.get(Customer)
@@ -518,8 +774,8 @@ class ServiceScene(GameScene):
                                  and e.get(Transform).y >= 600)]
 
         self._spawn_due()
-        self.street_life.update(dt)
-        self.elapsed += dt
+        self.street_life.update(sim_dt)
+        self.elapsed += sim_dt
         self.toast_t = max(0.0, self.toast_t - dt)
         if self.elapsed >= self.shift_len and not self._active_customers():
             self._finish_shift()
@@ -559,6 +815,8 @@ class ServiceScene(GameScene):
                       title="IN HAND")
         if self.haggle:
             self._draw_haggle(surface)
+        if self.editing:
+            self._draw_layout_editor(surface)
 
     # ---- scenery (visual only) ----
     def _truck_footprint(self) -> pygame.Rect:
@@ -693,9 +951,12 @@ class ServiceScene(GameScene):
                     ui.bar(surface, (cx - 24, fy, 48, 7), 1 - st.prep_left / total, ui.WARN)
                 else:
                     dish = a.image(content.asset_path(r["sprite"]))
-                    surface.blit(dish, dish.get_rect(center=(cx, fy + 4)))
+                    dish_rect = dish.get_rect(center=(int(cx), fy + 4))
+                    bubble = dish_rect.inflate(14, 14)
+                    ui.panel(surface, bubble, ui.PANEL, border=ui.GOOD)
+                    surface.blit(dish, dish_rect)
                     if st.batch_qty > 1:
-                        self._label_chip(surface, f"x{st.batch_qty}", (int(cx) + 26, fy - 8))
+                        self._label_chip(surface, f"x{st.batch_qty}", bubble.topright)
         near = self._nearest_station()
         if near:
             nx, ny = _center(near)
@@ -705,16 +966,15 @@ class ServiceScene(GameScene):
             cx, cy = _center(self.chef)
             ui.text(surface, a, "[E]", (cx, cy - 66), size=18, color=ui.ACCENT, center=True)
 
-    def _label_chip(self, surface, label: str, center: tuple[int, int]) -> None:
-        """A tiny dark pill behind a station name so it stays legible over the
-        stainless counters and floor checker."""
+    def _label_chip(self, surface, label: str, center: tuple[int, int], color=ui.DIM) -> None:
+        """A tiny ui.panel pill behind a station name so it stays legible over
+        the stainless counters and floor checker — same panel/border look as
+        the rest of the shared UI (map hint pill, haggle box, buttons)."""
         a = self.game.assets
         img = a.font(13).render(label, True, ui.WHITE)
         rect = img.get_rect(center=center)
         chip = rect.inflate(12, 6)
-        pill = pygame.Surface(chip.size, pygame.SRCALPHA)
-        pygame.draw.rect(pill, (18, 14, 20, 205), pill.get_rect(), border_radius=7)
-        surface.blit(pill, chip.topleft)
+        ui.panel(surface, chip, ui.PANEL, border=color)
         surface.blit(img, rect)
 
     def _draw_customer_tickets(self, surface) -> None:
@@ -746,31 +1006,62 @@ class ServiceScene(GameScene):
     def _draw_haggle(self, surface) -> None:
         a = self.game.assets
         h = self.haggle
+        b = HAGGLE_BOX
+        mp = pygame.mouse.get_pos()
         cust = h["cust"].get(Customer)
         data = content.customers()[cust.archetype]
+        r = self.makeable[h["recipe"]]
         overlay = pygame.Surface((config.SCREEN_W, config.SCREEN_H), pygame.SRCALPHA)
         overlay.fill((10, 8, 12, 170))
         surface.blit(overlay, (0, 0))
-        box = pygame.Rect(250, 150, 300, 320)
-        ui.panel(surface, box, ui.PANEL, border=ui.ACCENT)
-        ui.text(surface, a, f"{data['name']}", (box.centerx, 172), size=22, color=ui.ACCENT, center=True)
-        r = self.makeable[cust.order_recipe]
-        ui.text(surface, a, f"wants {r['name']}  (list ${h['list']:.2f})",
-                (box.centerx, 202), size=15, color=ui.DIM, center=True)
-        frac = cust.patience_left / cust.patience_max
-        ui.text(surface, a, f"budget ~${cust.budget:.0f}   patience {int(frac * 100)}%",
-                (box.centerx, 226), size=14,
-                color=ui.GOOD if frac > 0.4 else ui.BAD, center=True)
+        ui.panel(surface, b, ui.PANEL, border=ui.ACCENT)
 
-        b = self._haggle_buttons()
-        mp = pygame.mouse.get_pos()
-        ui.button(surface, a, b["minus"], "-", mp)
-        ui.text(surface, a, f"${h['price']:.2f}", (400, 320), size=26, color=ui.ACCENT, center=True)
-        ui.button(surface, a, b["plus"], "+", mp)
-        ui.button(surface, a, b["propose"], "Propose price", mp)
-        ui.button(surface, a, b["list"], "List", mp, size=16)
-        ui.button(surface, a, b["cancel"], "Cancel", mp, size=16)
-        ui.text(surface, a, h["msg"], (box.centerx, 456), size=13, color=ui.WHITE, center=True)
+        ui.text(surface, a, data["name"], (b.x + 20, b.y + 14), size=22, color=ui.ACCENT)
+        mood_label, mood_color = self._haggle_mood()
+        mood_img = a.font(14).render(mood_label, True, mood_color)
+        surface.blit(mood_img, mood_img.get_rect(topright=(b.right - 20, b.y + 20)))
+        ui.text(surface, a, f"wants {r['name']}", (b.x + 20, b.y + 42), size=14, color=ui.DIM)
+        frac = cust.patience_left / cust.patience_max
+        ui.text(surface, a,
+                f"budget ~${cust.budget:.0f}   tips {int(round(cust.tip_rate * 100))}%   "
+                f"patience {int(frac * 100)}%",
+                (b.x + 20, b.y + 62), size=13, color=ui.GOOD if frac > 0.4 else ui.BAD)
+        money = sl.sale_total(r, cust.tip_rate, agreed_price=h["offer"])
+        ui.text(surface, a,
+                f"Their offer ${h['offer']:.2f}  +${money['tip']:.2f} tip   "
+                f"round {h['round'] + 1}/{neg.CUSTOMER_MAX_ROUNDS}",
+                (b.x + 20, b.y + 82), size=13, color=ui.WARN)
+
+        self._draw_haggle_chat(surface, a, b)
+
+        btns = self._haggle_buttons()
+        ui.panel(surface, btns["input"], ui.PANEL_HI, border=ui.ACCENT)
+        shown = h["input_text"] if not h["sending"] else "..."
+        shown = ui.clipped_text(shown, a.font(15), btns["input"].w - 16)
+        ui.text(surface, a, shown, (btns["input"].x + 8, btns["input"].y + 7), size=15, color=ui.WHITE)
+
+        ui.button(surface, a, btns["send"], "Send" if not h["sending"] else "...", mp,
+                  enabled=not h["sending"])
+        ui.button(surface, a, btns["accept"], f"Accept ${money['total']:.2f}", mp,
+                  enabled=not h["sending"])
+        ui.button(surface, a, btns["back"], "Back", mp)
+        ui.text(surface, a, h["msg"], (b.centerx, b.bottom - 60), size=13, color=ui.WHITE, center=True)
+
+    def _draw_haggle_chat(self, surface, a, b) -> None:
+        log_rect = pygame.Rect(b.x + 20, b.y + 106, b.w - 40, b.bottom - 160 - (b.y + 106))
+        ui.panel(surface, log_rect, ui.PANEL)
+        colors = {"you": ui.ACCENT, "them": ui.WHITE, "system": ui.WARN}
+        font = a.font(13)
+        line_h = font.get_linesize() + 3
+        capacity = max(1, (log_rect.h - 16) // line_h)
+        lines = ui.chat_log_lines(self.haggle["chat"], font, log_rect.w - 20, capacity)
+        prev_clip = surface.get_clip()
+        surface.set_clip(log_rect)
+        y = log_rect.y + 8
+        for speaker, line in lines:
+            ui.text(surface, a, line, (log_rect.x + 10, y), size=13, color=colors[speaker])
+            y += line_h
+        surface.set_clip(prev_clip)
 
     def _draw_hud(self, surface) -> None:
         a = self.game.assets
@@ -849,64 +1140,49 @@ class ServiceScene(GameScene):
                 entries.append((self._inv_icons[ing], carry.order_qty))
         return entries
 
-    def _silhouette_icon(self, key: str, sprite_rel_path: str) -> pygame.Surface:
-        """Cached 'ghost' icon (solid silhouette, no text) used for gather
-        hints — built once per sprite from the same art as the real icon."""
-        if key not in self._hint_icons:
-            src = self.game.assets.image(content.asset_path(sprite_rel_path))
-            scaled = pygame.transform.smoothscale(src, (HINT_ICON_SIZE, HINT_ICON_SIZE))
-            self._hint_icons[key] = ui.silhouette(scaled)
-        return self._hint_icons[key]
-
     def _draw_gather_hints(self, surface) -> None:
-        """Floating silhouette icons — no text anywhere — pointing the chef
-        toward whatever they need next: the station(s) holding a missing
-        ingredient while gathering, any grill once the order's fully
-        gathered, or the register once a dish is plated and ready to sell.
-        Only one of these applies at a time, mirroring the old text banner's
-        mutually exclusive states."""
+        """Small ui.panel text pills — no icon art — pointing the chef toward
+        whatever they need next: the station(s) holding a missing ingredient
+        while gathering, any grill once the order's fully gathered, or the
+        register once a dish is plated and ready to sell. Only one of these
+        applies at a time."""
         carry = self.chef.get(Carry)
         if carry.items:
-            icon = self._silhouette_icon(f"d:{carry.items[0]}", self.makeable[carry.items[0]]["sprite"])
             for st_ent in self.stations:
                 if st_ent.get(Station).kind == "register":
-                    self._float_hint(surface, st_ent, icon)
+                    self._hint_chip(surface, st_ent, "Serve")
             return
         if not carry.order:
             return
         r = self.makeable[carry.order]
         if sl.is_fully_gathered(r, carry.gathered):
-            icon = self._silhouette_icon(f"d:{carry.order}", r["sprite"])
             for st_ent in self.stations:
                 if st_ent.get(Station).kind == "grill":
-                    self._float_hint(surface, st_ent, icon)
+                    self._hint_chip(surface, st_ent, "Cook")
             return
         missing = [ing for ing in r["ingredients"] if ing not in carry.gathered]
         ing_data = content.ingredients()
-        icon_by_kind: dict[str, pygame.Surface] = {}
+        label_by_kind: dict[str, str] = {}
         for ing in missing:
             kind = self._station_of(ing)
-            icon_by_kind.setdefault(kind, self._silhouette_icon(f"i:{ing}", ing_data[ing]["sprite"]))
+            label_by_kind.setdefault(kind, ing_data[ing]["name"])
         for st_ent in self.stations:
-            icon = icon_by_kind.get(st_ent.get(Station).kind)
-            if icon:
-                self._float_hint(surface, st_ent, icon)
+            label = label_by_kind.get(st_ent.get(Station).kind)
+            if label:
+                self._hint_chip(surface, st_ent, label)
 
-    def _float_hint(self, surface, st_ent: Entity, icon: pygame.Surface) -> None:
-        """Blit a hint icon gently bobbing just above a station's sprite,
+    def _hint_chip(self, surface, st_ent: Entity, label: str) -> None:
+        """A small ui.panel pill gently bobbing just above a station's sprite,
         staying inside the counter it's seated on (clear of the pot rack
         hanging in the wall band above)."""
         cx, cy = _center(st_ent)
         bob = math.sin(self.elapsed * 3.2 + cx * 0.05) * 3
-        surface.blit(icon, icon.get_rect(center=(int(cx), int(cy - 28 + bob))))
+        self._label_chip(surface, label, (int(cx), int(cy - 28 + bob)), color=ui.ACCENT)
 
     def _control_pill(self, surface, label: str, center: tuple[int, int]) -> None:
         a = self.game.assets
         img = a.font(14).render(label, True, ui.DIM)
         rect = img.get_rect(center=center)
         chip = rect.inflate(24, 10)
-        pill = pygame.Surface(chip.size, pygame.SRCALPHA)
-        pygame.draw.rect(pill, (18, 16, 22, 170), pill.get_rect(), border_radius=9)
-        pygame.draw.rect(pill, (*ui.DIM, 90), pill.get_rect(), width=1, border_radius=9)
-        surface.blit(pill, chip.topleft)
+        ui.panel(surface, chip, ui.PANEL, border=ui.DIM)
         surface.blit(img, rect)

@@ -1,4 +1,4 @@
-# Design Document — *Rush Hour Kitchen*
+# Design Document — *Metro Munchies*
 
 A NYC food-truck sim built on the engine in `game/engine/`. You run one
 truck in a city full of hungry customers and competing trucks: cook fast,

@@ -88,15 +88,6 @@ AVENUE_ROWS = (7, 8, 9)          # horizontal road band between the two district
 STREET_COLS = (5, 12, 18)        # vertical connector streets
 
 
-def _chat_log_lines(chat: list[tuple[str, str]], font, max_width: int, max_lines: int) -> list[tuple[str, str]]:
-    lines = []
-    for speaker, msg in chat:
-        prefix = {"you": "You: ", "them": "", "system": "* "}[speaker]
-        for line in ui.wrap_text_lines(f"{prefix}{msg}", font, max_width):
-            lines.append((speaker, line))
-    return lines[-max_lines:]
-
-
 def _center(e: Entity) -> tuple[float, float]:
     t, c = e.get(Transform), e.get(Collider)
     if c:
@@ -732,7 +723,7 @@ class SupplyScene(GameScene):
         font = a.font(13)
         line_h = font.get_linesize() + 3
         capacity = max(1, min(CHAT_LOG_MAX_LINES, (log_rect.h - 16) // line_h))
-        lines = _chat_log_lines(self.deal["chat"], font, log_rect.w - 20, capacity)
+        lines = ui.chat_log_lines(self.deal["chat"], font, log_rect.w - 20, capacity)
         prev_clip = surface.get_clip()
         surface.set_clip(log_rect)
         y = log_rect.y + 8

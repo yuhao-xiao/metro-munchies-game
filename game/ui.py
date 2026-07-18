@@ -81,6 +81,20 @@ def wrap_text_lines(s: str, font: pygame.font.Font, max_width: int) -> list[str]
     return lines
 
 
+def chat_log_lines(
+    chat: list[tuple[str, str]], font: pygame.font.Font, max_width: int, max_lines: int
+) -> list[tuple[str, str]]:
+    """Flatten a haggle transcript into the last `max_lines` wrapped display
+    lines, each tagged with its speaker ("you"/"them"/"system") for colouring.
+    Shared by the supply and service haggle overlays."""
+    lines = []
+    for speaker, msg in chat:
+        prefix = {"you": "You: ", "them": "", "system": "* "}[speaker]
+        for line in wrap_text_lines(f"{prefix}{msg}", font, max_width):
+            lines.append((speaker, line))
+    return lines[-max_lines:]
+
+
 def clipped_text(s: str, font: pygame.font.Font, max_width: int) -> str:
     """Keep the rightmost part of one-line input visible inside a fixed field."""
     if font.size(s)[0] <= max_width:
@@ -148,12 +162,6 @@ def button(
         center=True,
     )
     return hovered
-
-
-def silhouette(img: pygame.Surface, color=(20, 16, 24, 235)) -> pygame.Surface:
-    """Solid-color cutout of img's opaque pixels, alpha elsewhere — a 'ghost'
-    icon for hinting what's needed somewhere without drawing any text."""
-    return pygame.mask.from_surface(img).to_surface(setcolor=color, unsetcolor=(0, 0, 0, 0))
 
 
 def bar(surface: pygame.Surface, rect, frac: float, color=GOOD, back=PANEL_HI) -> None:

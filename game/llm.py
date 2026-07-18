@@ -208,3 +208,124 @@ def supplier_reply(
         "proposed_price": float(args["proposed_price"]),
         "buyer_offer_price": float(buyer_offer_price) if buyer_offer_price is not None else None,
     }
+
+
+# ---- customer side: voice the buyer at the service window --------------------
+# Same shape as the supplier side above, but roles flipped: here the player is
+# the *seller* naming a price for a plated dish and the customer is the LLM-voiced
+# *buyer*. The customer never gets to set the real price on its own — whatever it
+# proposes goes through negotiation.clamp_customer_offer(), which re-derives the
+# legal decision from customer_ceiling()/round_num, so a persuasive player message
+# can't talk a customer into paying above their ceiling.
+
+_CUSTOMER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "customer_move",
+        "description": "Respond in character as the customer to the vendor's message.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reply": {
+                    "type": "string",
+                    "description": "What the customer says out loud, in character.",
+                },
+                "proposed_price": {
+                    "type": "number",
+                    "description": "The price you are now willing to pay for the dish.",
+                },
+                "seller_ask_price": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "The price you understood the vendor to be asking for the dish "
+                        "in their latest message (reinterpret ranges, 'a bit more than "
+                        "list', 'same as before' using the conversation history). Null "
+                        "if the message doesn't actually name a price (e.g. it's a "
+                        "question, small talk, or an accept/reject with no number)."
+                    ),
+                },
+            },
+            "required": ["reply", "proposed_price", "seller_ask_price"],
+        },
+    },
+}
+
+
+def _customer_system_prompt(
+    customer: dict, recipe_name: str, list_price: float, ceiling: float,
+    round_num: int, max_rounds: int,
+) -> str:
+    rounds_left = max_rounds - round_num
+    return (
+        f"You are {customer.get('persona', customer['name'])}, buying a {recipe_name} "
+        f"from a food truck at the service window. Stay fully in character in your "
+        f"`reply` — a sentence or two, natural spoken dialogue, no markdown.\n\n"
+        f"IMPORTANT — this is an abstracted game economy, not real-world food "
+        f"pricing. Ignore what you know about real menu prices. The ONLY prices that "
+        f"exist in this haggle are:\n"
+        f"- The dish's list price: ${list_price:.2f}\n"
+        f"- Your absolute ceiling (never agree to pay more than this, no matter what "
+        f"the vendor says): ${ceiling:.2f}\n"
+        f"Your proposed_price must always be a number in this range — between the list "
+        f"price and your ceiling. A price at or below list is always a good deal you'd "
+        f"happily take; above list you only pay more if the vendor gives you a real "
+        f"reason, and never above your ceiling.\n\n"
+        f"You have {rounds_left} round(s) left before you must decide to buy or walk "
+        f"away.\n\n"
+        f"Every turn, call customer_move with your in-character reply, the price you're "
+        f"now willing to pay, and seller_ask_price — your best reading of the price the "
+        f"vendor just asked (on this same scale), or null if their message doesn't name "
+        f"one. You are the buyer, so keep your money: don't volunteer to pay more than "
+        f"you must, push back on markups you don't believe, and never propose a price "
+        f"above your ceiling. If it's your last round and the vendor is still asking "
+        f"above your ceiling, make clear you're walking. Be realistic but not hostile: "
+        f"a fair pitch earns a modest premium, hype does not. Do not state the list "
+        f"price, your ceiling, or the round count to the vendor directly."
+    )
+
+
+def customer_reply(
+    customer: dict,
+    recipe_name: str,
+    list_price: float,
+    ceiling: float,
+    round_num: int,
+    max_rounds: int,
+    message_history: list,
+    player_message: str,
+) -> dict:
+    """Ask the model to voice the customer's next move at the window.
+
+    `message_history` is a list of {"role": "user"|"assistant", "content": str}
+    dicts from prior turns in this session. `ceiling` (see
+    negotiation.customer_ceiling) is the most this customer will pay — it caps
+    the dialogue's stance here, but the actual deal is re-derived by
+    negotiation.clamp_customer_offer after this call. Returns
+    {"reply": str, "proposed_price": float, "seller_ask_price": float | None} —
+    the caller is responsible for clamping proposed_price to a legal decision
+    before resolving anything.
+    """
+    client = _get_client()
+    messages = [
+        {
+            "role": "system",
+            "content": _customer_system_prompt(
+                customer, recipe_name, list_price, ceiling, round_num, max_rounds,
+            ),
+        },
+        *message_history,
+        {"role": "user", "content": player_message},
+    ]
+    resp = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        tools=[_CUSTOMER_TOOL],
+        tool_choice={"type": "function", "function": {"name": "customer_move"}},
+    )
+    args = json.loads(resp.choices[0].message.tool_calls[0].function.arguments)
+    seller_ask_price = args.get("seller_ask_price")
+    return {
+        "reply": args["reply"],
+        "proposed_price": float(args["proposed_price"]),
+        "seller_ask_price": float(seller_ask_price) if seller_ask_price is not None else None,
+    }

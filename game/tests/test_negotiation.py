@@ -122,6 +122,85 @@ def test_customer_ceiling_rises_with_patience_and_budget():
     assert neg.customer_ceiling(6.0, 30, 1.0) > neg.customer_ceiling(6.0, 8, 1.0)
 
 
+# ---- LLM-voiced customer negotiation: the deterministic safety clamp ----
+
+def test_clamp_customer_accepts_a_fair_ask_at_or_below_list():
+    res = neg.clamp_customer_offer(
+        list_price=6.5, budget=12, patience_frac=1.0, seller_ask=6.0, proposed_price=6.0, round_num=0
+    )
+    assert res["decision"] == "accept" and res["price"] == 6.0
+
+
+def test_clamp_customer_accepts_a_premium_within_the_ceiling():
+    ceiling = neg.customer_ceiling(6.0, budget=20, patience_frac=1.0)
+    ask = round(ceiling - 0.5, 2)
+    res = neg.clamp_customer_offer(
+        list_price=6.0, budget=20, patience_frac=1.0, seller_ask=ask, proposed_price=6.0, round_num=0
+    )
+    assert res["decision"] == "accept" and res["price"] == ask
+
+
+def test_clamp_customer_counters_below_the_ask_and_never_above_the_ceiling():
+    ceiling = neg.customer_ceiling(6.0, budget=8, patience_frac=0.5)
+    ask = ceiling + 5.0  # asking well above what they'll pay, but rounds remain
+    res = neg.clamp_customer_offer(
+        list_price=6.0, budget=8, patience_frac=0.5, seller_ask=ask, proposed_price=ask, round_num=0
+    )
+    assert res["decision"] == "counter"
+    assert res["price"] <= ceiling + 1e-6
+    assert res["price"] < ask
+
+
+def test_clamp_customer_leaves_on_the_final_round_above_the_ceiling():
+    ceiling = neg.customer_ceiling(6.0, budget=7, patience_frac=0.1)
+    res = neg.clamp_customer_offer(
+        list_price=6.0, budget=7, patience_frac=0.1, seller_ask=ceiling + 10.0,
+        proposed_price=ceiling + 10.0, round_num=neg.CUSTOMER_MAX_ROUNDS - 1,
+    )
+    assert res["decision"] == "leave"
+
+
+def test_clamp_customer_holds_a_list_offer_when_no_price_was_named():
+    res = neg.clamp_customer_offer(
+        list_price=6.0, budget=12, patience_frac=1.0, seller_ask=None, proposed_price=9.0, round_num=0
+    )
+    assert res["decision"] == "counter" and res["price"] == 6.0
+
+
+def test_get_customer_reaction_clamps_an_over_ceiling_llm_proposal(monkeypatch):
+    import llm
+
+    monkeypatch.setattr(
+        llm, "customer_reply",
+        lambda *a, **k: {"reply": "sure, fifty bucks!", "proposed_price": 50.0,
+                         "seller_ask_price": 50.0},
+    )
+    res = neg.get_customer_reaction(
+        {"name": "Kid", "persona": "a broke kid"}, "Cupcake",
+        list_price=4.0, budget=5, patience_frac=0.1, round_num=neg.CUSTOMER_MAX_ROUNDS - 1,
+        message_history=[], player_message="that'll be $50",
+    )
+    # an absurd ask on the final round can never resolve to a $50 sale
+    assert res["decision"] == "leave"
+    assert res["price"] < 50.0
+
+
+def test_get_customer_reaction_accepts_a_fair_pitch(monkeypatch):
+    import llm
+
+    monkeypatch.setattr(
+        llm, "customer_reply",
+        lambda *a, **k: {"reply": "deal.", "proposed_price": 6.5, "seller_ask_price": 6.5},
+    )
+    res = neg.get_customer_reaction(
+        {"name": "Tourist", "persona": "a happy tourist"}, "Taco",
+        list_price=6.5, budget=15, patience_frac=1.0, round_num=0,
+        message_history=[], player_message="six fifty, same as the menu",
+    )
+    assert res["decision"] == "accept" and res["price"] == 6.5
+    assert res["reply"] == "deal."
+
+
 # ---- LLM-voiced supplier negotiation: the deterministic safety clamp ----
 
 def test_extract_unit_offer_from_natural_language():

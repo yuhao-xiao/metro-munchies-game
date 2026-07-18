@@ -16,11 +16,12 @@ pygame.display.set_mode((1, 1))
 
 import content
 import llm
+import ui
 from engine.assets import AssetStore
 from engine.input import InputState
 from engine.scene import SceneManager
 from state import RunState
-from scenes.supply_scene import SupplyScene, _chat_log_lines
+from scenes.supply_scene import SupplyScene
 
 
 class FakeFont:
@@ -88,7 +89,7 @@ def test_accept_button_buys_at_the_standing_ask():
 
 def test_chat_log_lines_wrap_long_supplier_replies_to_box_width():
     font = FakeFont()
-    lines = _chat_log_lines(
+    lines = ui.chat_log_lines(
         [
             ("them", "That's a fair offer, but I'm looking for a bit more. How about I let it go for $0.92 per unit today?"),
         ],
